@@ -22,14 +22,14 @@ test('the actual WASM engine arpeggiates text in entry order without MIDI messag
     } finally { keyboard.player.free(); }
 });
 
-test('latched Unicode text persists through key releases and is replaced by a new group', () => {
-    const keyboard = new TextKeyboard(new TokenPlayer('ascending', true, '1/4', '4/5', '1/2', ['1'], ['1']));
+test('latched text is decoded before its payload is discarded on chord replacement', () => {
+    const keyboard = new TextKeyboard(new TokenPlayer('ascending', true, '1/4', '4/5', '1/2', ['1'], ['1']), true);
     try {
         keyboard.press(0n, 'KeyL', 'λ');
         assert.deepEqual(keyboard.advance(0n), ['λ']);
         keyboard.release(50000n, 'KeyL');
-        assert.deepEqual(keyboard.advance(125000n), ['λ']);
-        keyboard.press(150000n, 'KeyX', '😀');
+        assert.deepEqual(keyboard.press(150000n, 'KeyX', '😀'), ['λ']);
+        assert.deepEqual([...keyboard.tokens.values()], ['😀']);
         assert.deepEqual(keyboard.advance(250000n), ['😀']);
         keyboard.stop(300000n);
     } finally { keyboard.player.free(); }

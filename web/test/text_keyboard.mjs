@@ -7,8 +7,8 @@ test('keyboard repeats are ignored and equal characters keep distinct input iden
     const releases = [];
     const player = {
         press(at, identity, rank, token) { presses.push([at, identity, rank, token]); return [token]; },
-        release(at, identity) { releases.push([at, identity]); return []; },
-        advance() { return [1, 0]; },
+        release(at, identity) { releases.push([at, identity]); return [identity]; },
+        advance() { return [1]; },
         stop() { return []; },
     };
     const keyboard = new TextKeyboard(player);
@@ -16,10 +16,11 @@ test('keyboard repeats are ignored and equal characters keep distinct input iden
     assert.deepEqual(keyboard.press(1n, 'KeyA', 'λ'), []);
     assert.deepEqual(keyboard.press(2n, 'KeyB', 'λ'), ['λ']);
     assert.deepEqual(presses, [[0n, 0, 0, 0], [2n, 1, 1, 1]]);
-    keyboard.release(3n, 'KeyA');
+    assert.deepEqual(keyboard.release(3n, 'KeyA'), ['λ']);
     keyboard.release(3n, 'KeyA');
     assert.deepEqual(releases, [[3n, 0]]);
-    assert.deepEqual(keyboard.advance(4n), ['λ', 'λ']);
+    assert.deepEqual(keyboard.advance(4n), ['λ']);
+    assert.deepEqual([...keyboard.tokens.keys()], [1]);
     keyboard.stop(5n);
     assert.equal(keyboard.held.size, 0);
 });

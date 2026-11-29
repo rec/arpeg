@@ -2,7 +2,7 @@
 
 Reviewed 2026-11-29 against `afa052b`. This is a static review of the Python
 reference, Rust core and MIDI hosts, WebAssembly adapters, browser examples,
-and release workflow. The P1 and P2 updates record fixes and device-free
+and release workflow. The P1, P2, and P3 updates record fixes and device-free
 regressions. Findings that depend on native MIDI behavior still need hardware
 qualification.
 
@@ -111,53 +111,26 @@ the driver returning.
 
 ## P3 · Complexity, ownership, and naming
 
-### 18. Live capture does avoidable work after a gesture is prepared
+### Fixes delivered
 
-Both history players consume scheduled gesture events by removing the first
-element of a list or vector. Draining a long fitted controller gesture shifts
-the remaining events on every pop. This compounds the snapshot costs in item 5.
-Measure cost against the existing dense breath test and retain exact tie-breaking
-order when choosing a queue representation.
-[Python gesture drain](../arpeg/history.py#L235) and
-[Rust gesture drain](../crates/arpeg-core/src/history.rs#L281).
-
-### 19. The text demo retains released payloads and repeatedly rewrites its output
-
-The token map retains strings for every key press until Stop, even for released
-notes in held mode. Clearing the visible output does not clear that map.
-`textContent +=` also rereads and replaces the whole visible string each poll
-with output. Define when the engine can no longer emit a released handle,
-accounting for latch mode, and bound or incrementally append the visible output.
-[Token map](../web/text_keyboard.mjs#L3) and
-[Text output](../web/text.mjs#L9).
-
-### 20. Too many unrelated policies share the same files and control paths
-
-`arpeg/midi.py` owns console parsing, device connections, host queues, transport,
-capture, expression conversion, scheduling and player ownership. Rust's
-`arpeg-midi/src/lib.rs` combines the large profile decoder and SMF renderer.
-Both hosts duplicate a text command grammar, while string errors in Rust double
-as signals for deciding whether a command error is fatal. The existing bugs in
-items 9–11 give concrete boundaries for future changes. Preserve the Python/Rust
-conformance model and start with command validation independent of device setup,
-or with profile validation independent of file rendering.
-[Python host and player](../arpeg/midi.py#L58),
-[Rust profile parser](../crates/arpeg-midi/src/lib.rs#L88),
-[Rust file renderer](../crates/arpeg-midi/src/lib.rs#L1312), and
-[Rust error classification](../crates/arpeg-midi/src/live.rs#L246).
-
-### 21. Stop, Pause, and time-unit names obscure what survives an operation
-
-`MidiPlayer.stop` halts transport and calls the pause path, preserving the
-input bank for continuation. Engine-level `stop` and browser Stop have different
-reset behavior. The captured path also uses `at` for a beat coordinate while
-`tick` can refer to capture-ledger time derived from host microseconds. Clarify
-these contracts at the call sites that compose the APIs, especially for callers
-resuming playback or supplying enveLFO observations.
-[Player stop and capture](../arpeg/midi.py#L672),
-[Held-engine stop](../crates/arpeg-core/src/engine.rs#L392),
-[Captured-engine processing](../arpeg/history.py#L184), and
-[Browser stop](../web/app.mjs#L56).
+- **18. Gesture drain.** Python removes events from the end of a reverse-ordered
+  list, and Rust uses a FIFO deque. Both remove each event in constant time
+  without changing tie order. Python snapshots still save pending events in
+  emission order. The dense recorded-breath regressions cover delivery and
+  Stop cleanup. Python also resumes the same dense gesture from a snapshot.
+- **19. Text payload lifetime.** The browser discards held-mode payloads after
+  decoding release output. Latch keeps the current chord through physical
+  releases, then discards it after decoding output due before replacement.
+  The display appends new text without reading or rewriting prior output.
+- **20. MIDI file and console boundaries.** Rust SMF rendering lives in its
+  own module, with the existing public API. Rust console dispatch can run
+  without device setup. It distinguishes invalid commands from playback
+  failures by where the error occurred, with a regression for tempo rejection
+  and rhythm catch-up failure.
+- **21. Transport and capture terminology.** The player, engine, browser, and
+  enveLFO documentation now say what Stop retains and specify the host time,
+  capture time, and playback beat units. Internal capture variables carry
+  their units in context, and existing caller signatures retain their behavior.
 
 ## Additional work beyond the prompt
 

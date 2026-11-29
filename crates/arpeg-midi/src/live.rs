@@ -4,10 +4,8 @@ use crate::input::{Inbox, InputFailure, InputLimits};
 use crate::output::MidiDelivery;
 use crate::{
     Profile,
-    player::{InputSource, MidiPlayer},
+    player::{CommandError, InputSource, MidiPlayer},
 };
-use arpeg_core::ports::REGISTER_RANGE_ERROR;
-use arpeg_core::tuning::TUNING_ERROR;
 use arpeg_core::{clock::ClockMode, ports::InputPort};
 use middy::codecs::{self, DecodeItem, Decoder};
 use middy::transport::{
@@ -170,9 +168,7 @@ pub fn play(
     thread::spawn(move || {
         read_commands(io::stdin().lock(), &command_sender, &command_failure);
     });
-    println!(
-        "Playing with {mode:?} clock. Enter start, pause, continue, tempo BPM, gate FRACTION, density FRACTION, transposition SEMITONES, selection_offset RANKS, breath FRACTION, bend FRACTION, pressure FRACTION, record, commit, overdub, undo, clear, or quit."
-    );
+    println!("Playing with {mode:?} clock. {COMMAND_HELP}");
     let origin = Instant::now();
     let elapsed = |now: Instant| {
         i64::try_from(now.saturating_duration_since(origin).as_micros()).unwrap_or(i64::MAX)
@@ -226,62 +222,11 @@ pub fn play(
                     return failure.check();
                 };
                 let at = elapsed(through);
-                let messages = match command.as_str() {
-                    "start" => player.accept(at, &[0xfa], InputSource::Both),
-                    "pause" => player.accept(at, &[0xfc], InputSource::Both),
-                    "continue" => player.accept(at, &[0xfb], InputSource::Both),
-                    "record" | "commit" | "overdub" | "undo" => match player.capture(at, &command) {
-                        Ok(messages) => {
-                            if let Some((recording, notes, revision)) = player.capture_state() {
-                                println!("{command}: recording={recording}, notes={notes}, revision={revision}. Committed edits publish at the next step.");
-                            }
-                            Ok(messages)
-                        }
-                        Err(error) if error == REGISTER_RANGE_ERROR || error == TUNING_ERROR => return Err(error.into()),
-                        Err(error) => {
-                            eprintln!("{error}");
-                            continue;
-                        }
-                    },
-                    "clear" if player.can_clear() => player.clear(at),
-                    "clear" => {
-                        eprintln!("clear requires a latched, history or phrase bank");
-                        continue;
-                    }
-                    _ => {
-                        if let Some((name, value)) = command.split_once(' ') {
-                            let port = match name { "gate" => Some(InputPort::Gate), "density" => Some(InputPort::Density), "transposition" => Some(InputPort::Transposition), "selection_offset" => Some(InputPort::SelectionOffset), "breath" => Some(InputPort::Breath), "bend" => Some(InputPort::Bend), "pressure" => Some(InputPort::Pressure), _ => None };
-                            if let Some(port) = port {
-                                match value.parse() {
-                                    Ok(value) => match player.control(at, port, value) {
-                                        Ok(messages) => send(&mut output, &mut delivery, origin, messages)?,
-                                        Err(error) if error == REGISTER_RANGE_ERROR || error == TUNING_ERROR => return Err(error.into()),
-                                        Err(error) => eprintln!("{error}"),
-                                    },
-                                    Err(_) => eprintln!("controls require an exact rational value; transposition and selection_offset require whole numbers"),
-                                }
-                                continue;
-                            }
-                        }
-                        if let Some(bpm) =
-                            command.strip_prefix("tempo ").and_then(|s| s.parse().ok())
-                        {
-                            match player.set_tempo(at, bpm) {
-                                Ok(messages) => Ok(messages),
-                                Err(error) if error == REGISTER_RANGE_ERROR || error == TUNING_ERROR => return Err(error.into()),
-                                Err(error) => {
-                                    eprintln!("{error}");
-                                    continue;
-                                }
-                            }
-                        } else {
-                            eprintln!("enter start, pause, continue, tempo BPM, gate FRACTION, density FRACTION, transposition SEMITONES, selection_offset RANKS, breath FRACTION, bend FRACTION, pressure FRACTION, record, commit, overdub, undo, clear, or quit");
-                            continue;
-                        }
-                    }
+                match apply_command(&mut player, at, &command) {
+                    Ok(messages) => send(&mut output, &mut delivery, origin, messages)?,
+                    Err(CommandError::Rejected(error)) => eprintln!("{error}"),
+                    Err(CommandError::Playback(error)) => return Err(error.into()),
                 }
-                .map_err(str::to_owned)?;
-                send(&mut output, &mut delivery, origin, messages)?;
             }
             failure.check()?;
             send(
@@ -399,6 +344,66 @@ fn read_commands(
     }
 }
 
+fn apply_command(
+    player: &mut MidiPlayer,
+    at_us: i64,
+    command: &str,
+) -> Result<Vec<Vec<u8>>, CommandError> {
+    let status = match command {
+        "start" => 0xfa,
+        "pause" => 0xfc,
+        "continue" => 0xfb,
+        "record" | "commit" | "overdub" | "undo" => {
+            let messages = player.capture_command(at_us, command)?;
+            if let Some((recording, notes, revision)) = player.capture_state() {
+                println!(
+                    "{command}: recording={recording}, notes={notes}, revision={revision}. Committed edits publish at the next step."
+                );
+            }
+            return Ok(messages);
+        }
+        "clear" if player.can_clear() => {
+            return player.clear(at_us).map_err(CommandError::Playback);
+        }
+        "clear" => {
+            return Err(CommandError::Rejected(
+                "clear requires a latched, history or phrase bank",
+            ));
+        }
+        _ => {
+            let mut words = command.split_whitespace();
+            let (Some(name), Some(value), None) = (words.next(), words.next(), words.next()) else {
+                return Err(CommandError::Rejected(COMMAND_HELP));
+            };
+            if name == "tempo" {
+                let bpm = value
+                    .parse()
+                    .map_err(|_| CommandError::Rejected(COMMAND_HELP))?;
+                return player.tempo_command(at_us, bpm);
+            }
+            let port = match name {
+                "gate" => InputPort::Gate,
+                "density" => InputPort::Density,
+                "transposition" => InputPort::Transposition,
+                "selection_offset" => InputPort::SelectionOffset,
+                "breath" => InputPort::Breath,
+                "bend" => InputPort::Bend,
+                "pressure" => InputPort::Pressure,
+                _ => return Err(CommandError::Rejected(COMMAND_HELP)),
+            };
+            let value = value.parse().map_err(|_| CommandError::Rejected(
+                "controls require an exact rational value; transposition and selection_offset require whole numbers",
+            ))?;
+            return player.control_command(at_us, port, value);
+        }
+    };
+    player
+        .accept(at_us, &[status], InputSource::Both)
+        .map_err(CommandError::Playback)
+}
+
+const COMMAND_HELP: &str = "enter start, pause, continue, tempo BPM, gate FRACTION, density FRACTION, transposition SEMITONES, selection_offset RANKS, breath FRACTION, bend FRACTION, pressure FRACTION, record, commit, overdub, undo, clear, or quit.";
+
 const CONSOLE_LIMITS: InputLimits = InputLimits {
     packets: 32,
     bytes: 32768,
@@ -407,7 +412,10 @@ const CONSOLE_LIMITS: InputLimits = InputLimits {
 
 #[cfg(test)]
 mod tests {
-    use super::{CONSOLE_LIMITS, Inbox, InputFailure, decode_item, read_commands};
+    use super::{
+        CONSOLE_LIMITS, ClockMode, CommandError, Inbox, InputFailure, InputSource, MidiPlayer,
+        apply_command, decode_item, read_commands,
+    };
     use middy::codecs::Decoder;
     use std::sync::Arc;
 
@@ -512,5 +520,24 @@ mod tests {
         let commands = Inbox::new(CONSOLE_LIMITS, "Console input", Arc::clone(&failure));
         read_commands(&b"\xff\n"[..], &commands, &failure);
         assert!(commands.pop().unwrap_err().contains("Console input failed"));
+    }
+
+    #[test]
+    fn console_distinguishes_invalid_tempo_from_playback_failure() {
+        let profile =
+            crate::parse_profile(include_str!("../../../conformance/up.toml"), None).unwrap();
+        let mut player = MidiPlayer::new(profile, ClockMode::Internal, 120, 500_000).unwrap();
+        assert!(matches!(
+            apply_command(&mut player, 0, "tempo 0"),
+            Err(CommandError::Rejected(_))
+        ));
+        player
+            .accept(0, &[0x90, 60, 100], InputSource::Both)
+            .unwrap();
+        player.advance(0).unwrap();
+        assert!(matches!(
+            apply_command(&mut player, 1_000_000_000, "tempo 90"),
+            Err(CommandError::Playback(_))
+        ));
     }
 }

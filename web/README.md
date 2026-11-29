@@ -45,7 +45,9 @@ Ascending follows entry order into the bank; reverse, back-and-forth, inside-out
 and outside-in use those same ranks. Latch replaces the bank when a new group
 begins after all keys have been released. Identical characters from different
 physical keys retain separate input identities. Browser key auto-repeat is
-ignored. Each occurrence start appends text; ends do not remove it.
+ignored. Each occurrence start appends text. In held mode the host discards the
+payload after decoding any output due at release. In latch mode it keeps the
+chord's payloads until replacement or Stop.
 
 Before starting, choose straight timing, 2:1 swing, or 3:1 swing. Swing stays
 fixed during playback; starts move first, then the 80% gate follows each new

@@ -1,5 +1,7 @@
 //! Stepwise history and phrase selection with owned MIDI output for completed gestures.
 
+use std::collections::VecDeque;
+
 use crate::{
     Selection,
     bank::{CaptureBank, CaptureMode},
@@ -22,7 +24,7 @@ pub struct HistoryArpeggiator {
     step_index: i64,
     decision_count: u64,
     next_step: Tick,
-    queue: Vec<RealizedEvent>,
+    queue: VecDeque<RealizedEvent>,
     sounding: Option<(String, u8)>,
     pub processed_to: Tick,
     pub capture_to: i64,
@@ -57,7 +59,7 @@ impl HistoryArpeggiator {
             step_index: 0,
             decision_count: 0,
             next_step: Tick::from_integer(0),
-            queue: Vec::new(),
+            queue: VecDeque::new(),
             sounding: None,
             processed_to: Tick::from_integer(0),
             capture_to: 0,
@@ -87,12 +89,22 @@ impl HistoryArpeggiator {
         Ok(())
     }
 
-    pub fn before(&mut self, at: Tick, tick: i64) -> Result<Vec<RealizedEvent>, &'static str> {
-        self.process(at, tick, false)
+    /// Process before `beat`, using the corresponding capture time in microseconds.
+    pub fn before(
+        &mut self,
+        beat: Tick,
+        capture_tick: i64,
+    ) -> Result<Vec<RealizedEvent>, &'static str> {
+        self.process(beat, capture_tick, false)
     }
 
-    pub fn advance(&mut self, at: Tick, tick: i64) -> Result<Vec<RealizedEvent>, &'static str> {
-        self.process(at, tick, true)
+    /// Process through `beat`, using the corresponding capture time in microseconds.
+    pub fn advance(
+        &mut self,
+        beat: Tick,
+        capture_tick: i64,
+    ) -> Result<Vec<RealizedEvent>, &'static str> {
+        self.process(beat, capture_tick, true)
     }
 
     pub fn control(
@@ -186,7 +198,8 @@ impl HistoryArpeggiator {
         }
     }
 
-    pub fn pause(&mut self, at: Tick, tick: i64) -> Vec<RealizedEvent> {
+    /// Cancel output at playback beat `at`, preserving the capture bank.
+    pub fn pause(&mut self, at: Tick, capture_tick: i64) -> Vec<RealizedEvent> {
         self.queue.clear();
         let output = self
             .sounding
@@ -201,7 +214,7 @@ impl HistoryArpeggiator {
                 }]
             });
         self.processed_to = at;
-        self.capture_to = tick;
+        self.capture_to = capture_tick;
         self.inclusive = true;
         (self.step_index, self.next_step) = crate::rhythm::grid_position(
             self.step,
@@ -226,7 +239,7 @@ impl HistoryArpeggiator {
     fn process(
         &mut self,
         through: Tick,
-        tick: i64,
+        capture_tick: i64,
         inclusive: bool,
     ) -> Result<Vec<RealizedEvent>, &'static str> {
         if through < self.processed_to
@@ -252,27 +265,27 @@ impl HistoryArpeggiator {
         loop {
             let deadline = self
                 .queue
-                .first()
+                .front()
                 .map_or(self.next_step, |event| self.next_step.min(event.at));
             if deadline > through {
                 break;
             }
             if deadline == through && !inclusive {
-                if self.queue.first().is_some_and(|e| {
+                if self.queue.front().is_some_and(|e| {
                     e.at == through
                         && (e.data[0] & 0xf0 == 0x80 || e.data[0] & 0xf0 == 0x90 && e.data[2] == 0)
                 }) {
-                    output.push(self.queue.remove(0));
+                    output.push(self.queue.pop_front().expect("due release"));
                     self.sounding = None;
                 }
                 break;
             }
             if self.next_step == deadline {
                 let source_at = if through == self.processed_to {
-                    Tick::from_integer(tick)
+                    Tick::from_integer(capture_tick)
                 } else {
                     Tick::from_integer(self.capture_to)
-                        + Tick::from_integer(tick - self.capture_to)
+                        + Tick::from_integer(capture_tick - self.capture_to)
                             * (deadline - self.processed_to)
                             / (through - self.processed_to)
                 };
@@ -285,7 +298,7 @@ impl HistoryArpeggiator {
                 );
                 self.step_index += 1;
             } else {
-                let event = self.queue.remove(0);
+                let event = self.queue.pop_front().expect("due gesture event");
                 if event.data[0] & 0xf0 == 0x90 && event.data[2] > 0 {
                     self.sounding = Some((event.source_note.clone(), event.data[1]));
                 } else if event.data[0] & 0xf0 == 0x80
@@ -296,7 +309,7 @@ impl HistoryArpeggiator {
                 output.push(event);
             }
         }
-        self.capture_to = tick;
+        self.capture_to = capture_tick;
         self.processed_to = through;
         self.inclusive = inclusive;
         Ok(output)

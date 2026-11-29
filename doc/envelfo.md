@@ -24,6 +24,11 @@ Other arpeg events do nothing. Multiple same-time hits retain their input order
 and receive distinct Envelope command ordinals. The bridge does not route
 note-end to release automatically: a rhythmic hit Envelope is not a voice gate.
 
+Use the same monotonic host clock for scheduling and Envelope observations.
+Player calls take nanoseconds in Python and microseconds in Rust. Envelope
+observations take host seconds. Capture-ledger microseconds and playback beats
+describe captured input and musical progress respectively.
+
 An arp lane is distinct from an expression lane such as breath or bend. Player
 events carry a 1-based MIDI channel, but the bridge triggers on every supplied
 hit without filtering its channel. To trigger from one arp lane, filter events

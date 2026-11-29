@@ -7,7 +7,9 @@ let timer;
 let origin;
 
 function now() { return BigInt(Math.floor((performance.now() - origin) * 1000)); }
-function append(tokens) { elements.output.textContent += tokens.join(''); }
+function append(tokens) {
+    if (tokens.length) elements.output.append(tokens.join(''));
+}
 
 function stop() {
     clearInterval(timer);
@@ -31,7 +33,8 @@ elements.start.addEventListener('pointerdown', event => { if (keyboard) event.pr
 elements.start.addEventListener('click', () => perform(() => {
     if (keyboard) { stop(); return; }
     origin = performance.now();
-    keyboard = new TextKeyboard(new TokenPlayer(elements.order.value, elements.latch.checked, '1/4', '4/5', elements.swing.value, ['1'], ['1']));
+    const latch = elements.latch.checked;
+    keyboard = new TextKeyboard(new TokenPlayer(elements.order.value, latch, '1/4', '4/5', elements.swing.value, ['1'], ['1']), latch);
     elements.start.textContent = 'Stop';
     elements.order.disabled = true;
     elements.swing.disabled = true;

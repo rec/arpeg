@@ -389,6 +389,7 @@ impl<P: Processor> Arpeggiator<P> {
         output
     }
 
+    /// Release output and discard the input and selection bank.
     pub fn stop(&mut self, at: Beat) -> Result<Vec<P::Event>, &'static str> {
         self.check_time(at)?;
         let mut output = self.process_until(at, false)?;

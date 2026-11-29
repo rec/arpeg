@@ -843,7 +843,7 @@ Live history keeps its recent playable notes and incomplete gestures. It
 periodically discards unneeded raw events while retaining the controller events
 that those notes still reference. Source-event indices refer to their own
 capture snapshot. Phrase recording keeps its complete source ledger.
-Press Enter or Ctrl-C to exit live playback. The default `retrigger = "on_empty"`
+Enter `quit` or press Ctrl-C to exit live playback. The default `retrigger = "on_empty"`
 continues selection through chord edits; `retrigger = "bank_edit"` restarts
 selection at the first note on the next grid step without moving the grid.
 File rendering rejects `bank_edit` until it can reproduce the same live
@@ -852,6 +852,17 @@ rendering rejects its profile. The current history preset captures CC2 breath
 and pitch bend from channel 1 and fits their recorded note gestures to each
 step. Channel 1 handoff ends overlapping gestures rather than assigning them
 independent MIDI channels.
+
+For API callers, `MidiPlayer.stop` halts transport, cancels pending attacks,
+and releases owned output. Continue resumes from the player’s retained bank.
+Engine-level Stop releases output and discards its bank. In the browser,
+instrument Stop also releases physical key ownership and retains the latched
+chord. The text demo discards its bank and starts a new player on Start.
+
+Player timestamps are monotonic host nanoseconds in Python and microseconds
+in Rust and WebAssembly. Captured engines receive both an exact playback beat
+and a capture-ledger timestamp in microseconds. A host that supplies enveLFO
+observations converts its host clock to seconds at that boundary.
 
 ### Live expressive performance
 

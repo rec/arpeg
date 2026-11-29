@@ -4,7 +4,13 @@ from fractions import Fraction
 from math import floor
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 from ufor import arpeggiator_ports
 from ufor.arpeggiator import IndexPattern, StepPatterns
 from ufor.control import Rational
@@ -48,6 +54,20 @@ class LiveHistoryArpeggiator(BaseModel):
     input_events: int = 0
     next_capture_id: int = 0
 
+    @field_validator("queue")
+    @classmethod
+    def order_pending_gesture(
+        cls, events: list[RealizedMidiEvent]
+    ) -> list[RealizedMidiEvent]:
+        return list(reversed(events))
+
+    @field_serializer("queue")
+    def serialize_pending_gesture(
+        self, events: list[RealizedMidiEvent]
+    ) -> list[RealizedMidiEvent]:
+        """Save pending events in emission order, including events tied on a beat."""
+        return list(reversed(events))
+
     @model_validator(mode="after")
     def valid_history(self) -> Self:
         if self.groove is not None and self.swing != Fraction(1, 2):
@@ -82,9 +102,11 @@ class LiveHistoryArpeggiator(BaseModel):
             self.input_events += 1
 
     def before(self, at: Fraction, tick: int) -> list[RealizedMidiEvent]:
+        """Process before beat `at`, with capture time `tick` in microseconds."""
         return self._process(at, tick, inclusive=False)
 
     def advance(self, at: Fraction, tick: int) -> list[RealizedMidiEvent]:
+        """Process through beat `at`, with capture time `tick` in microseconds."""
         return self._process(at, tick, inclusive=True)
 
     def control(
@@ -144,11 +166,13 @@ class LiveHistoryArpeggiator(BaseModel):
         return events
 
     def stop(self, at: Fraction, tick: int) -> list[RealizedMidiEvent]:
+        """Release output and discard the capture bank."""
         events = self.clear(at, tick)
         self.bank.clear()
         return events
 
     def pause(self, at: Fraction, tick: int) -> list[RealizedMidiEvent]:
+        """Cancel output at playback beat `at`, preserving the capture bank."""
         self.queue.clear()
         output = []
         if self.sounding_key is not None:
@@ -183,7 +207,7 @@ class LiveHistoryArpeggiator(BaseModel):
         return output
 
     def _process(
-        self, through: Fraction, tick: int, *, inclusive: bool
+        self, through: Fraction, capture_tick: int, *, inclusive: bool
     ) -> list[RealizedMidiEvent]:
         if through < self.processed_to or (
             through == self.processed_to and self.inclusive and not inclusive
@@ -199,30 +223,30 @@ class LiveHistoryArpeggiator(BaseModel):
         output: list[RealizedMidiEvent] = []
         while True:
             deadline = (
-                min(self.next_step, self.queue[0].at) if self.queue else self.next_step
+                min(self.next_step, self.queue[-1].at) if self.queue else self.next_step
             )
             if deadline > through:
                 break
             if deadline == through and not inclusive:
                 if (
                     self.queue
-                    and self.queue[0].at == through
+                    and self.queue[-1].at == through
                     and (
-                        self.queue[0].data[0] & 0xF0 == 0x80
-                        or self.queue[0].data[0] & 0xF0 == 0x90
-                        and self.queue[0].data[2] == 0
+                        self.queue[-1].data[0] & 0xF0 == 0x80
+                        or self.queue[-1].data[0] & 0xF0 == 0x90
+                        and self.queue[-1].data[2] == 0
                     )
                 ):
-                    output.append(self.queue.pop(0))
+                    output.append(self.queue.pop())
                     self.sounding_key = None
                     self.sounding_source = None
                 break
             if self.next_step == deadline:
                 source_at = (
-                    tick
+                    capture_tick
                     if through == self.processed_to
                     else self.capture_to
-                    + (tick - self.capture_to)
+                    + (capture_tick - self.capture_to)
                     * (deadline - self.processed_to)
                     / (through - self.processed_to)
                 )
@@ -232,7 +256,7 @@ class LiveHistoryArpeggiator(BaseModel):
                 )
                 self.step_index += 1
             else:
-                event = self.queue.pop(0)
+                event = self.queue.pop()
                 kind = event.data[0] & 0xF0
                 if kind == 0x90 and event.data[2] > 0:
                     self.sounding_key = event.data[1]
@@ -241,7 +265,7 @@ class LiveHistoryArpeggiator(BaseModel):
                     self.sounding_key = None
                     self.sounding_source = None
                 output.append(event)
-        self.capture_to = tick
+        self.capture_to = capture_tick
         self.processed_to = through
         self.inclusive = inclusive
         return output
@@ -339,28 +363,24 @@ class LiveHistoryArpeggiator(BaseModel):
             )
             self.sounding_key = None
             self.sounding_source = None
-        self.queue.extend(
-            MidiGestureRenderer(
-                phrase=phrase,
-                channels=[0],
-                timing="fit",
-                overlap="handoff",
-                expression_source=self.expression_source,
-            ).render(
-                [
-                    MidiPlacement(
-                        note_id=selected.note_id,
-                        onset=at,
-                        gate=grid_duration(
-                            self.step, self.swing, self.step_index, self.groove
-                        )
-                        * self.ports.gate
-                        * self.patterns.gates[
-                            self.step_index % len(self.patterns.gates)
-                        ],
+        events = MidiGestureRenderer(
+            phrase=phrase,
+            channels=[0],
+            timing="fit",
+            overlap="handoff",
+            expression_source=self.expression_source,
+        ).render(
+            [
+                MidiPlacement(
+                    note_id=selected.note_id,
+                    onset=at,
+                    gate=grid_duration(
+                        self.step, self.swing, self.step_index, self.groove
                     )
-                ]
-            )
+                    * self.ports.gate
+                    * self.patterns.gates[self.step_index % len(self.patterns.gates)],
+                )
+            ]
         )
         self.queue = [
             e.model_copy(
@@ -378,6 +398,6 @@ class LiveHistoryArpeggiator(BaseModel):
                     else e.data,
                 }
             )
-            for e in self.queue
+            for e in reversed(events)
         ]
         return output

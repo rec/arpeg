@@ -50,6 +50,19 @@ enum Engine {
     History(Box<HistoryArpeggiator>),
 }
 
+pub(crate) enum CommandError {
+    Rejected(&'static str),
+    Playback(&'static str),
+}
+
+impl CommandError {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Rejected(message) | Self::Playback(message) => message,
+        }
+    }
+}
+
 struct ScheduledMidi {
     active: bool,
     notes: Vec<OutputEvent>,
@@ -291,10 +304,19 @@ impl MidiPlayer {
     /// A tempo change applies after settling this boundary, as in `set_tempo`.
     pub fn schedule(&mut self, at_us: i64, tempo: Option<u32>) -> Result<(), &'static str> {
         self.check_ready()?;
+        self.check_tempo(tempo)?;
+        self.schedule_at(at_us, tempo)
+    }
+
+    fn check_tempo(&self, tempo: Option<u32>) -> Result<(), &'static str> {
         if tempo.is_some_and(|bpm| bpm == 0 || bpm > 1000 || self.clock.mode != ClockMode::Internal)
         {
             return Err("tempo requires internal clock and BPM between 1 and 1000");
         }
+        Ok(())
+    }
+
+    fn schedule_at(&mut self, host_us: i64, tempo: Option<u32>) -> Result<(), &'static str> {
         let mut scheduled = ScheduledMidi {
             active: self.clock.active(),
             notes: Vec::new(),
@@ -302,7 +324,7 @@ impl MidiPlayer {
             release: false,
         };
         if self.origin_us.is_some() {
-            let tick = self.elapsed(at_us);
+            let tick = self.elapsed(host_us);
             let was_active = self.clock.active();
             let at = self.clock.advance(tick);
             scheduled.release = was_active && !self.clock.active();
@@ -321,7 +343,7 @@ impl MidiPlayer {
             }
         }
         if let Some(bpm) = tempo {
-            let tick = self.elapsed(at_us);
+            let tick = self.elapsed(host_us);
             self.clock.set_tempo(tick, bpm)?;
         }
         scheduled.active = self.clock.active();
@@ -458,16 +480,31 @@ impl MidiPlayer {
     }
 
     pub fn capture(&mut self, at_us: i64, command: &str) -> Result<Vec<Vec<u8>>, &'static str> {
+        self.capture_command(at_us, command)
+            .map_err(CommandError::message)
+    }
+
+    pub(crate) fn capture_command(
+        &mut self,
+        at_us: i64,
+        command: &str,
+    ) -> Result<Vec<Vec<u8>>, CommandError> {
+        self.check_ready().map_err(CommandError::Playback)?;
+        let Engine::History(engine) = &self.engine else {
+            return Err(CommandError::Rejected(
+                "capture controls require a phrase bank",
+            ));
+        };
+        engine
+            .check_control(command)
+            .map_err(CommandError::Rejected)?;
+        if command == "record" {
+            engine
+                .check_record_budget(self.expression.len())
+                .map_err(CommandError::Rejected)?;
+        }
+        let capture_to = engine.capture_to + i64::from(engine.inclusive);
         self.output_transaction(|player| {
-            player.check_ready()?;
-            let Engine::History(engine) = &player.engine else {
-                return Err("capture controls require a phrase bank");
-            };
-            engine.check_control(command)?;
-            if command == "record" {
-                engine.check_record_budget(player.expression.len())?;
-            }
-            let capture_to = engine.capture_to + i64::from(engine.inclusive);
             let tick = player
                 .elapsed(at_us)
                 .max(player.input_tick + 1)
@@ -500,6 +537,7 @@ impl MidiPlayer {
             output.extend(player.history_messages(&events)?);
             Ok(output)
         })
+        .map_err(CommandError::Playback)
     }
 
     pub fn capture_state(&self) -> Option<(bool, usize, usize)> {
@@ -519,25 +557,36 @@ impl MidiPlayer {
         port: InputPort,
         value: arpeg_core::Beat,
     ) -> Result<Vec<Vec<u8>>, &'static str> {
-        self.output_transaction(|player| {
-            player.check_ready()?;
-            let sample = if let Some(lane) = expression::control_lane(port) {
-                let (_, _, data) = player.expression_sample(port, value)?;
-                Some((lane, data))
-            } else {
-                match &player.engine {
-                    Engine::Held(e) => {
-                        PerformancePorts::check_control(port, value, e.chance.seed)?;
-                        for lane in &e.lanes {
-                            PerformancePorts::check_control(port, value, lane.chance.seed)?;
-                        }
-                    }
-                    Engine::History(e) => {
-                        PerformancePorts::check_control(port, value, e.chance.seed)?
+        self.control_command(at_us, port, value)
+            .map_err(CommandError::message)
+    }
+
+    pub(crate) fn control_command(
+        &mut self,
+        at_us: i64,
+        port: InputPort,
+        value: arpeg_core::Beat,
+    ) -> Result<Vec<Vec<u8>>, CommandError> {
+        self.check_ready().map_err(CommandError::Playback)?;
+        let sample = if let Some(lane) = expression::control_lane(port) {
+            let (_, _, data) = self
+                .expression_sample(port, value)
+                .map_err(CommandError::Rejected)?;
+            Some((lane, data))
+        } else {
+            match &self.engine {
+                Engine::Held(e) => {
+                    for engine in std::iter::once(e.as_ref()).chain(&e.lanes) {
+                        PerformancePorts::check_control(port, value, engine.chance.seed)
+                            .map_err(CommandError::Rejected)?;
                     }
                 }
-                None
-            };
+                Engine::History(e) => PerformancePorts::check_control(port, value, e.chance.seed)
+                    .map_err(CommandError::Rejected)?,
+            }
+            None
+        };
+        self.output_transaction(|player| {
             let tick = player.elapsed(at_us);
             let was_active = player.clock.active();
             let at = player.clock.advance(tick);
@@ -578,6 +627,7 @@ impl MidiPlayer {
             }
             Ok(output)
         })
+        .map_err(CommandError::Playback)
     }
 
     pub fn take_events(&mut self) -> PortBatch {
@@ -611,6 +661,7 @@ impl MidiPlayer {
         batch
     }
 
+    /// Halt transport and release owned output. Continue resumes the existing bank.
     pub fn stop(&mut self, at_us: i64) -> Result<Vec<Vec<u8>>, &'static str> {
         self.output_transaction(|player| {
             let tick = player.elapsed(at_us);
@@ -620,11 +671,24 @@ impl MidiPlayer {
     }
 
     pub fn set_tempo(&mut self, at_us: i64, bpm: u32) -> Result<Vec<Vec<u8>>, &'static str> {
-        self.schedule(at_us, Some(bpm))?;
-        self.realize(&[])
+        self.tempo_command(at_us, bpm)
+            .map_err(CommandError::message)
     }
 
-    fn pause(&mut self, tick: i64) -> Result<Vec<Vec<u8>>, &'static str> {
+    pub(crate) fn tempo_command(
+        &mut self,
+        at_us: i64,
+        bpm: u32,
+    ) -> Result<Vec<Vec<u8>>, CommandError> {
+        self.check_ready().map_err(CommandError::Playback)?;
+        self.check_tempo(Some(bpm))
+            .map_err(CommandError::Rejected)?;
+        self.schedule_at(at_us, Some(bpm))
+            .map_err(CommandError::Playback)?;
+        self.realize(&[]).map_err(CommandError::Playback)
+    }
+
+    fn pause(&mut self, capture_tick: i64) -> Result<Vec<Vec<u8>>, &'static str> {
         let cancelled = self.scheduled.take().is_some();
         let mut output = match &mut self.engine {
             Engine::Held(e) => {
@@ -636,7 +700,7 @@ impl MidiPlayer {
                 }
             }
             Engine::History(e) => {
-                let events = e.pause(self.clock.beat, tick);
+                let events = e.pause(self.clock.beat, capture_tick);
                 if cancelled {
                     Vec::new()
                 } else {

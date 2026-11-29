@@ -696,6 +696,7 @@ class MidiPlayer(BaseModel):
 
     @_transactional_output
     def stop(self, at_ns: int) -> list[Message]:
+        """Halt transport and release owned output, preserving the bank for Continue."""
         tick = self._elapsed(at_ns)
         self.clock.halt(tick)
         return self._pause(tick)
@@ -857,7 +858,7 @@ class MidiPlayer(BaseModel):
                 )
             )
 
-    def _pause(self, tick: int) -> list[Message]:
+    def _pause(self, capture_tick: int) -> list[Message]:
         assert self.engine is not None
         cancelled = self.scheduled is not None
         self.scheduled = None
@@ -865,7 +866,7 @@ class MidiPlayer(BaseModel):
             notes = engine.pause(self.clock.beat)
             output = [] if cancelled else self._note_messages(notes)
         else:
-            history = engine.pause(self.clock.beat, tick)
+            history = engine.pause(self.clock.beat, capture_tick)
             output = [] if cancelled else self._history_messages(history)
         return output + self._release_output()
 

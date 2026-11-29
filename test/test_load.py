@@ -1,3 +1,4 @@
+from fractions import Fraction
 from pathlib import Path
 
 from middy import codecs
@@ -26,7 +27,11 @@ def test_dense_recorded_breath_keeps_equal_samples_and_cancels_them_on_stop() ->
     assert [list(codecs.encode(m)) for m in player.advance(2_125_000_000)] == [
         [144, 60, 100]
     ]
+    pending = player.model_dump()["engine"]["queue"]
+    assert Fraction(pending[0]["at"]) < Fraction(pending[-1]["at"])
+    restored = MidiPlayer.model_validate_json(player.model_dump_json())
     breath = player.advance(2_175_000_000)
+    assert restored.advance(2_175_000_000) == breath
     assert len(breath) == 1000
     assert all(list(codecs.encode(m)) == [176, 2, 64] for m in breath)
     assert [list(codecs.encode(m)) for m in player.stop(2_175_000_000)] == [
