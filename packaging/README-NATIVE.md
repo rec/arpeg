@@ -16,9 +16,10 @@ Download the archive for your platform from the GitHub release:
 | Windows x64 | x86_64-pc-windows-msvc |
 | Linux x64 | x86_64-unknown-linux-gnu |
 
-Mac builds run on macOS 15 or later. Linux builds target Ubuntu 24.04; other
-distributions need compatible glibc and ALSA runtime libraries. Windows uses
-the operating system MIDI APIs. These archives are not signed or notarized.
+Mac builds target macOS 11.0 or later. Hosted Mac checks run on macOS 15.
+Linux builds target Ubuntu 24.04. Other distributions need compatible glibc
+and ALSA runtime libraries. Windows uses the operating system MIDI APIs.
+These archives are not signed or notarized.
 Each ZIP has a companion `.sha256` file with its SHA-256 checksum.
 
 Extract the archive and open a terminal in its directory. On Mac/Linux:
