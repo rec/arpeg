@@ -77,17 +77,24 @@ the driver returning.
   uFor arithmetic contract as Python. Shared tuning cases cover a normal
   approximated ratio and a near-unison exact overflow.
 - **13. Browser focus loss.** Window blur releases typing ownership while
-  preserving pointer-owned notes and intentional latch state.
+  preserving pointer-owned notes and intentional latch state. Chrome
+  159.0.8154.34 dispatched a trusted window blur while the page stayed visible
+  when focus moved into an iframe. The captured pointer retained its note,
+  typing owners were released, and a latched chord sounded again afterward.
 - **14. Browser channel bends.** Entry and live bends affect only their MIDI
   channel. The demo still supplies a single-channel profile and the synth uses
-  a fixed two-semitone bend range.
+  a fixed two-semitone bend range. Chrome rendered a two-second, 48 kHz WAV
+  with two voices. The frequency pairs were 493.88/783.99 Hz at entry,
+  392.00/783.99 Hz after bending channel 1, and 392.00/987.77 Hz after bending
+  channel 2. Playback verification used an offline Web Audio render.
+  [Browser check](../tools/check_browser.mjs).
 - **15. Safe MIDI file replacement.** The render CLI writes and syncs a
   temporary sibling before replacing the destination. A simulated partial write
   verifies that the previous file survives and the temporary file is removed.
 - **17. Pre-publication release verification.** The release matrix also runs
   by manual dispatch against the intended tag. It builds and archives native
   and WebAssembly downloads in Actions. Only release runs can attach downloads
-  to a published release. The first manual GitHub candidate run is still pending.
+  to a published release.
   [Release workflow](../.github/workflows/test.yml).
 
 ### Still open and hardware verification
@@ -105,9 +112,32 @@ the driver returning.
   boundaries and cleanup after damaged or interrupted input using the intended
   native backends. The device-free regressions cover queue interleavings and
   decoder behavior.
-- **13 and 14. Browser qualification.** Check window focus changes and
-  audible bend behavior in a browser. The device-free tests cover key ownership,
-  latch, scheduling, and oscillator parameter updates.
+- **17. Hosted release candidate.** The first manual run used `main` at
+  `9032419` on 2026-11-29. Linux x64, Apple Silicon macOS, and WebAssembly
+  passed. Actions retained two native archives and the browser instrument
+  and WebAssembly artifacts. The publish job was skipped.
+  The matrix remains blocked on two source builds of the pinned middy
+  revision `4ab130a` during Python dependency installation. Windows MSVC
+  rejected the vendored libremidi header `system_error2.hpp` with C2065 and
+  C2057. Intel macOS passed a 10.12 deployment target to CMake, which rejected
+  it because middy requires macOS 11 or later. Re-run the candidate matrix
+  once those builds are resolved.
+  [Candidate run](https://github.com/rec/arpeg/actions/runs/46300299416).
+
+### Repeat the browser check
+
+Build the browser instrument with `node web/build.mjs`. From the repository
+root, run the following from separate terminals with Chrome installed:
+
+```sh
+npm install --prefix dist/browser-check-tools --cache dist/browser-check-tools/cache --no-package-lock --no-save playwright-core@1.65.1
+python3 -m http.server 8001 --bind 127.0.0.1 --directory dist/web
+node tools/check_browser.mjs
+```
+
+Run the install before starting the check. The check opens and closes an
+isolated Chrome session. It writes the disposable recording to
+`dist/browser-bends.wav`.
 
 ## P3 · Complexity, ownership, and naming
 
