@@ -94,7 +94,8 @@ the driver returning.
 - **17. Pre-publication release verification.** The release matrix also runs
   by manual dispatch against the intended tag. It builds and archives native
   and WebAssembly downloads in Actions. Only release runs can attach downloads
-  to a published release.
+  to a published release. The Mac jobs set `MACOSX_DEPLOYMENT_TARGET=11.0`
+  before installing Python dependencies or building the standalone player.
   [Release workflow](../.github/workflows/test.yml).
 
 ### Still open and hardware verification
@@ -116,13 +117,20 @@ the driver returning.
   `9032419` on 2026-11-29. Linux x64, Apple Silicon macOS, and WebAssembly
   passed. Actions retained two native archives and the browser instrument
   and WebAssembly artifacts. The publish job was skipped.
-  The matrix remains blocked on two source builds of the pinned middy
-  revision `4ab130a` during Python dependency installation. Windows MSVC
+  Two source builds of the pinned middy revision `4ab130a` failed during
+  Python dependency installation. Windows MSVC
   rejected the vendored libremidi header `system_error2.hpp` with C2065 and
   C2057. Intel macOS passed a 10.12 deployment target to CMake, which rejected
-  it because middy requires macOS 11 or later. Re-run the candidate matrix
-  once those builds are resolved.
-  [Candidate run](https://github.com/rec/arpeg/actions/runs/46300299416).
+  it because middy requires macOS 11 or later.
+  [First candidate run](https://github.com/rec/arpeg/actions/runs/46300299416).
+
+  The manual rerun at `fa8ece7` passed Intel macOS, Apple Silicon macOS,
+  Linux x64, and WebAssembly. Both Mac archives passed SHA-256 verification,
+  and `vtool` reported `minos 11.0` in both packaged executables. The Mac
+  smoke checks ran on macOS 15. Windows still fails with C2065 and C2057
+  during middy's source build. Actions retained five artifacts, and the
+  publish job was skipped. The Windows build remains the release blocker.
+  [Candidate rerun](https://github.com/rec/arpeg/actions/runs/46301288600).
 
 ### Repeat the browser check
 
