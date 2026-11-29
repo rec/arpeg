@@ -312,7 +312,11 @@ pub fn play(
         }
         failure.check()
     })();
-    let messages = player.stop(elapsed(Instant::now())).unwrap_or_default();
+    let mut messages = Vec::new();
+    let player_stop = player
+        .stop(elapsed(Instant::now()))
+        .map(|releases| messages = releases)
+        .map_err(|error| format!("stop MIDI player: {error}"));
     let cleanup = delivery.cleanup(&messages, |data| {
         output
             .send(&Packet::Bytes(data.to_vec()))
@@ -333,7 +337,7 @@ pub fn play(
         .close()
         .map(|_| ())
         .map_err(|e| format!("close MIDI destination: {e}"));
-    for operation in [cleanup, input_close, clock_close, output_close] {
+    for operation in [player_stop, cleanup, input_close, clock_close, output_close] {
         if let Err(error) = operation {
             eprintln!("MIDI cleanup failed: {error}");
             result = result.and(Err(error));

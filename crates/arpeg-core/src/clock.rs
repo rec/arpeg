@@ -82,15 +82,18 @@ impl TransportClock {
     }
 
     pub fn accept(&mut self, at_us: i64, data: &[u8]) -> Result<bool, &'static str> {
-        self.advance(at_us);
-        if self.observations.len() >= 1_000_000 {
-            return Err("clock observation limit reached");
+        let status = *data.first().ok_or("empty clock message")?;
+        if status == 0xf2 && !matches!(data, [_, 0..=127, 0..=127]) {
+            return Err("invalid MIDI song position");
         }
-        self.observations.push(ClockObservation {
-            at_us,
-            data: data.to_vec(),
-        });
-        match data[0] {
+        self.advance(at_us);
+        if self.observations.len() < 1_000_000 {
+            self.observations.push(ClockObservation {
+                at_us,
+                data: data.to_vec(),
+            });
+        }
+        match status {
             0xfa | 0xf2 => {
                 self.beat = if data[0] == 0xfa {
                     Beat::from_integer(0)

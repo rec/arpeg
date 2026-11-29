@@ -232,6 +232,20 @@ impl HistoryArpeggiator {
         {
             return Err("live time must not go backwards");
         }
+        if through > self.next_step {
+            let (index, onset) = crate::rhythm::grid_position(
+                self.step,
+                self.swing,
+                through,
+                self.groove.as_deref(),
+            );
+            let due = index
+                .saturating_sub(self.step_index)
+                .saturating_add(i64::from(inclusive && onset == through));
+            if due > crate::rhythm::LIVE_STEP_LIMIT {
+                return Err("live rhythm catch-up exceeds 4096 steps");
+            }
+        }
         let mut output = Vec::new();
         loop {
             let deadline = self

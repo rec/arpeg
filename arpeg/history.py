@@ -17,7 +17,7 @@ from .chance import draw_below
 from .expression import accent_velocity
 from .gesture import MidiGestureRenderer, MidiPlacement, RealizedMidiEvent
 from .ports import PerformancePorts
-from .rhythm import grid_duration, grid_position
+from .rhythm import LIVE_STEP_LIMIT, grid_duration, grid_position
 
 
 class LiveHistoryArpeggiator(BaseModel):
@@ -188,6 +188,13 @@ class LiveHistoryArpeggiator(BaseModel):
             through == self.processed_to and self.inclusive and not inclusive
         ):
             raise ValueError("live time must not go backwards")
+        if through > self.next_step:
+            index, onset = grid_position(self.step, self.swing, through, self.groove)
+            if (
+                index - self.step_index + int(inclusive and onset == through)
+                > LIVE_STEP_LIMIT
+            ):
+                raise ValueError("live rhythm catch-up exceeds 4096 steps")
         output: list[RealizedMidiEvent] = []
         while True:
             deadline = (

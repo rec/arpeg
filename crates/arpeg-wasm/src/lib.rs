@@ -35,8 +35,6 @@ impl MidiPlayer {
 
     /// Accept one complete MIDI message, including its status byte.
     pub fn accept(&mut self, at_us: i64, data: &[u8], source: &str) -> Result<Array, JsValue> {
-        midly::live::LiveEvent::parse(data)
-            .map_err(|e| JsValue::from_str(&format!("invalid MIDI message: {e}")))?;
         let source = match source {
             "notes" => InputSource::Notes,
             "clock" => InputSource::Clock,

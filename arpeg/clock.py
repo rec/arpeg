@@ -66,9 +66,8 @@ class TransportClock(BaseModel):
     def accept(self, at_us: int, data: list[int]) -> bool:
         """Return whether Start or song position requests a playback relocation."""
         self.advance(at_us)
-        if len(self.observations) >= 1_000_000:
-            raise ValueError("clock observation limit reached")
-        self.observations.append(ClockObservation(at_us=at_us, data=data))
+        if len(self.observations) < 1_000_000:
+            self.observations.append(ClockObservation(at_us=at_us, data=data))
         status = data[0]
         if status == 0xFA or status == 0xF2:
             self.beat = (

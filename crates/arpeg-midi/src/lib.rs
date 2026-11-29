@@ -1372,6 +1372,9 @@ pub fn render_file(profile: &str, input: &[u8], path: Option<&Path>) -> Result<V
         return Err("only metrical MIDI timing is supported".into());
     };
     let ticks_per_beat = ticks_per_beat.as_int();
+    if ticks_per_beat == 0 {
+        return Err("MIDI ticks per beat must be positive".into());
+    }
     let mut notes = Vec::new();
     let mut active: HashMap<(u8, u8), VecDeque<usize>> = HashMap::new();
     let mut tempo = Vec::new();

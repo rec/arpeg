@@ -179,6 +179,9 @@ pub fn render_held<'a>(
     if through < Beat::from_integer(0) {
         return Err("render horizon must be nonnegative");
     }
+    if rhythm.position(through).0 > 1_000_000 {
+        return Err("file rendering exceeds one million rhythm steps");
+    }
     let mut occurrences = Vec::new();
     let mut previous_bank = Vec::new();
     let mut previous_key: Option<(Beat, &str)> = None;

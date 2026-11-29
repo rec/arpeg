@@ -813,9 +813,13 @@ With the internal clock, enter `tempo 90` to change BPM without changing beat
 phase. Recorded source timestamps remain microseconds; fitted gestures and gates
 follow playback beats, including through tempo changes and pauses. Capture remains
 available while playback is stopped. Python player snapshots retain both engine
-and clock state, including clock observations; observation storage is capped at
-one million messages. [Shared transport traces](conformance/transport.toml) check
-the same beats and MIDI bytes in both implementations.
+and clock state, including the first million clock observations. Playback
+continues after observation storage fills. [Shared transport traces](conformance/transport.toml)
+check the same beats and MIDI bytes in both implementations.
+
+A live engine rejects catch-up across more than 4,096 rhythm steps per lane
+in one call. Stop can still release output after that error. The file renderer
+accepts at most one million rhythm steps per render.
 
 Enter `clear` to empty a latched or history bank and release its owned output notes.
 Press Enter or Ctrl-C to exit live playback. The default `retrigger = "on_empty"`

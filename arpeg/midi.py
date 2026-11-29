@@ -5,7 +5,7 @@ from fractions import Fraction
 from functools import cached_property, partial
 from pathlib import Path
 from queue import Empty
-from sys import exit, stderr, stdin
+from sys import exception, exit, stderr, stdin
 from threading import Thread
 from time import perf_counter_ns, sleep
 from typing import Annotated, Literal, Self
@@ -191,6 +191,7 @@ class Play(BaseModel, frozen=True):
                 "overdub, undo, clear, or quit."
             )
             stopped = False
+            ambient_error = exception()
             try:
                 while not stopped:
                     for connection in connections:
@@ -332,7 +333,25 @@ class Play(BaseModel, frozen=True):
             except KeyboardInterrupt:
                 pass
             finally:
-                delivery.cleanup(player.stop(perf_counter_ns()), send)
+                playback_error = exception()
+                if playback_error is ambient_error:
+                    playback_error = None
+                stop_error = None
+                try:
+                    releases = player.stop(perf_counter_ns())
+                except (midi.MidiError, OSError, RuntimeError, ValueError) as error:
+                    releases = []
+                    stop_error = error
+                    if playback_error is not None:
+                        print(f"MIDI player stop failed: {error}", file=stderr)
+                try:
+                    delivery.cleanup(releases, send)
+                except RuntimeError as error:
+                    if playback_error is None and stop_error is None:
+                        raise
+                    print(str(error), file=stderr)
+                if playback_error is None and stop_error is not None:
+                    raise stop_error
 
 
 class ScheduledMidi(BaseModel, frozen=True):
@@ -595,6 +614,35 @@ class MidiPlayer(BaseModel):
         ]
         if samples and attacks and any(t != attacks[0] for t in attacks):
             raise ValueError("expression requires scheduling each attack boundary")
+        if not (scheduled.notes or scheduled.history or scheduled.release or samples):
+            self.scheduled = None
+            return []
+        ownership = self.output_notes.copy()
+        offsets = self.channel_offsets.copy()
+        expression = self.envelfo_expression.copy()
+        occurrence = self.next_occurrence
+        note_count = len(self.notes)
+        exhausted = self.notes_exhausted
+        suppressed = self.suppressed_note
+        try:
+            output = self._realize_batch(scheduled, samples)
+        except (RuntimeError, ValueError):
+            self.output_notes = ownership
+            self.channel_offsets = offsets
+            self.envelfo_expression = expression
+            self.next_occurrence = occurrence
+            del self.notes[note_count:]
+            self.notes_exhausted = exhausted
+            self.suppressed_note = suppressed
+            raise
+        self.scheduled = None
+        return output
+
+    def _realize_batch(
+        self,
+        scheduled: ScheduledMidi,
+        samples: list[tuple[arpeggiator.ExpressionLane, Fraction, list[int]]],
+    ) -> list[Message]:
         for lane, value, _ in samples:
             self.envelfo_expression[lane] = value
         output = self._note_messages(scheduled.notes) + self._history_messages(
@@ -610,7 +658,6 @@ class MidiPlayer(BaseModel):
             }
             for _, _, data in samples:
                 output.extend(self._expression_messages(data, "envelfo", attacked))
-        self.scheduled = None
         return output
 
     def clear(self, at_ns: int) -> list[Message]:

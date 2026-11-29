@@ -6,6 +6,31 @@ use midly::{
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn file_render_rejects_zero_division_and_an_unreasonable_silent_horizon() {
+    let profile = include_str!("../../../conformance/up.toml");
+    for (division, end, error) in [
+        (0, 0, "ticks per beat"),
+        (1, 1_000_001, "one million rhythm steps"),
+    ] {
+        let file = Smf {
+            header: Header::new(Format::SingleTrack, Timing::Metrical(u15::from(division))),
+            tracks: vec![vec![TrackEvent {
+                delta: u28::from(end),
+                kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+            }]],
+        };
+        let mut bytes = Vec::new();
+        file.write_std(&mut bytes).unwrap();
+        assert!(
+            render_file(profile, &bytes, None)
+                .unwrap_err()
+                .contains(error)
+        );
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn file_render_preserves_tempo_and_emits_classic_note_order() {
     let profile = include_str!("../../../conformance/up.toml");
     parse_profile(profile, None).expect("supported profile");

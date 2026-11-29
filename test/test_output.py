@@ -85,3 +85,27 @@ def test_failed_send_is_not_recorded_as_an_owned_note() -> None:
         delivery.send([NoteOn(channel=1, note=64, velocity=64)], 0, disconnected)
     delivery.cleanup([], sent.append)
     assert sent == [old, NoteOff(channel=1, note=60, velocity=0)]
+
+
+def test_cleanup_releases_other_keys_after_a_failed_release() -> None:
+    delivery = MidiDelivery()
+    first = NoteOff(channel=1, note=60, velocity=25)
+    second = NoteOff(channel=2, note=64, velocity=0)
+    delivery.send(
+        [
+            NoteOn(channel=1, note=60, velocity=100),
+            NoteOn(channel=2, note=64, velocity=100),
+        ],
+        0,
+        lambda _: None,
+    )
+    attempts: list[Message] = []
+
+    def write(message: Message) -> None:
+        attempts.append(message)
+        if message == first:
+            raise OSError("send failed")
+
+    with pytest.raises(RuntimeError, match="channel 1, key 60: send failed"):
+        delivery.cleanup([first], write)
+    assert attempts == [first, second]

@@ -130,7 +130,10 @@ def test_bend_overflow_cleanup_releases_the_note_actually_sent() -> None:
     )
     with pytest.raises(RuntimeError, match="bend range"):
         player.advance(125_000_000)
-    delivery.cleanup(player.stop(125_000_000), sent.append)
+    assert [n.key for n in player.take_events().notes] == [69]
+    releases = player.stop(125_000_000)
+    assert [list(codecs.encode(m)) for m in releases] == [[128, 69, 0]]
+    delivery.cleanup(releases, sent.append)
     assert list(codecs.encode(sent[-1])) == [128, 69, 0]
     assert not delivery.owned
 

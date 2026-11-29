@@ -66,23 +66,43 @@ impl MidiDelivery {
         messages: &[Vec<u8>],
         mut write: impl FnMut(&[u8]) -> Result<(), String>,
     ) -> Result<(), String> {
+        let mut failures = BTreeMap::new();
+        let mut release = |delivery: &mut Self, note, message: &[u8]| {
+            if failures.contains_key(&note) {
+                return;
+            }
+            match write(message) {
+                Ok(()) => delivery.record(message),
+                Err(error) => {
+                    failures.insert(
+                        note,
+                        format!("channel {}, key {}: {error}", note / 128 + 1, note % 128),
+                    );
+                }
+            }
+        };
         for message in messages {
             if let [status, key, velocity] = message.as_slice() {
                 let note = u16::from(status & 15) * 128 + u16::from(*key);
                 if (status & 0xf0 == 0x80 || status & 0xf0 == 0x90 && *velocity == 0)
                     && self.owned.contains_key(&note)
                 {
-                    write(message)?;
-                    self.record(message);
+                    release(self, note, message);
                 }
             }
         }
-        while let Some((&note, _)) = self.owned.first_key_value() {
+        for (note, count) in self.owned.clone() {
             let message = [0x80 | (note / 128) as u8, (note % 128) as u8, 0];
-            write(&message)?;
-            self.record(&message);
+            for _ in 0..count {
+                release(self, note, &message);
+            }
         }
-        Ok(())
+        if failures.is_empty() {
+            Ok(())
+        } else {
+            let errors = failures.into_values().collect::<Vec<_>>().join("; ");
+            Err(format!("MIDI release failures: {errors}"))
+        }
     }
 
     fn record(&mut self, message: &[u8]) {
@@ -108,6 +128,27 @@ const OVERLOAD: &str = "MIDI output bandwidth exceeded; play session ended";
 #[cfg(test)]
 mod tests {
     use super::MidiDelivery;
+
+    #[test]
+    fn cleanup_releases_other_keys_after_a_failed_release() {
+        let mut delivery = MidiDelivery::new(None, 64).unwrap();
+        delivery
+            .send(&[vec![0x90, 60, 100], vec![0x91, 64, 100]], 0, |_| Ok(()))
+            .unwrap();
+        let mut attempts = Vec::new();
+        let error = delivery
+            .cleanup(&[vec![0x80, 60, 25]], |message| {
+                attempts.push(message.to_vec());
+                if message[0] == 0x80 {
+                    Err("send failed".into())
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap_err();
+        assert!(error.contains("channel 1, key 60: send failed"));
+        assert_eq!(attempts, [vec![0x80, 60, 25], vec![0x81, 64, 0]]);
+    }
 
     #[test]
     fn disabled_budget_preserves_dense_controller_samples() {

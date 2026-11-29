@@ -155,6 +155,7 @@ class MidiCapture(BaseModel):
             raise ValueError("capture time precedes source events")
         self.advanced_through = through_tick
         ready: list[SourceNote] = []
+        reported = set(self.reported_notes)
         for index, segment in enumerate(self.segments):
             gate = segment.gate_end_tick
             if gate is None or through_tick < gate + self.profile.tail_ticks:
@@ -168,10 +169,7 @@ class MidiCapture(BaseModel):
                     for i in segment.following_events
                     if self.events[i].tick < segment.cell_end_tick
                 ]
-            if (
-                segment.cell_end_tick is not None
-                and segment.note_id not in self.reported_notes
-            ):
+            if segment.cell_end_tick is not None and segment.note_id not in reported:
                 ready.append(self._source_note(segment))
                 self.reported_notes.append(segment.note_id)
         return ready
@@ -179,15 +177,14 @@ class MidiCapture(BaseModel):
     def snapshot(self, through_tick: int) -> CapturedPhrase:
         """Expose complete notes and the current source ledger while recording."""
         self.advance(through_tick)
+        reported = set(self.reported_notes)
         return CapturedPhrase(
             capture_id=self.capture_id,
             timebase=self.timebase,
             end_tick=through_tick,
             events=self.events,
             notes=[
-                self._source_note(n)
-                for n in self.segments
-                if n.note_id in self.reported_notes
+                self._source_note(n) for n in self.segments if n.note_id in reported
             ],
             prefix_events=self.prefix_events,
         )

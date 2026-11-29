@@ -1,6 +1,6 @@
 //! Lossless MIDI note capture with explicit monophonic overlap policy.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Overlap {
@@ -110,7 +110,7 @@ pub struct MidiCapture {
     prefix_events: Vec<usize>,
     controller_state: BTreeMap<String, EntryState>,
     active: Vec<usize>,
-    reported_notes: Vec<String>,
+    reported_notes: HashSet<String>,
     advanced_through: Option<i64>,
 }
 
@@ -140,7 +140,7 @@ impl MidiCapture {
             prefix_events: Vec::new(),
             controller_state,
             active: Vec::new(),
-            reported_notes: Vec::new(),
+            reported_notes: HashSet::new(),
             advanced_through: None,
         })
     }
@@ -258,7 +258,7 @@ impl MidiCapture {
             }
             if segment.cell_end_tick.is_some() && !self.reported_notes.contains(&segment.note_id) {
                 ready.push(source_note(segment, &self.capture_id));
-                self.reported_notes.push(segment.note_id.clone());
+                self.reported_notes.insert(segment.note_id.clone());
             }
         }
         Ok(ready)

@@ -8,6 +8,7 @@ from middy.messages import (
     NoteOff,
     NoteOn,
 )
+from middy.midi import MidiError
 from pydantic import BaseModel, Field
 
 
@@ -57,6 +58,16 @@ class MidiDelivery(BaseModel):
         self, messages: list[Message], write: Callable[[Message], None]
     ) -> None:
         """Preserve supplied release velocities, then release any remaining owners."""
+        failures: dict[int, str] = {}
+
+        def release(note: int, message: Message) -> None:
+            try:
+                write(message)
+            except (MidiError, OSError, RuntimeError, ValueError) as error:
+                failures[note] = f"channel {note // 128 + 1}, key {note % 128}: {error}"
+            else:
+                self._record(message)
+
         for message in messages:
             if not (
                 isinstance(message, NoteOff)
@@ -66,14 +77,17 @@ class MidiDelivery(BaseModel):
                 continue
             assert (channel := message.channel) is not None
             note = (channel - 1) * 128 + message.note
-            if note in self.owned:
-                write(message)
-                self._record(message)
-        while self.owned:
-            note = min(self.owned)
-            message = NoteOff(channel=note // 128 + 1, note=note % 128, velocity=0)
-            write(message)
-            self._record(message)
+            if note in self.owned and note not in failures:
+                release(note, message)
+        for note, count in sorted(self.owned.items()):
+            for _ in range(count):
+                if note in failures:
+                    break
+                release(
+                    note, NoteOff(channel=note // 128 + 1, note=note % 128, velocity=0)
+                )
+        if failures:
+            raise RuntimeError("MIDI release failures: " + "; ".join(failures.values()))
 
     def _record(self, message: Message) -> None:
         if not isinstance(message, (NoteOn, NoteOff)):

@@ -6,6 +6,33 @@ use arpeg_midi::{
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn a_failed_bend_batch_keeps_only_the_previously_returned_note_owned() {
+    let profile = include_str!("../../../conformance/nineteen.toml");
+    let mut player = MidiPlayer::new(
+        parse_profile(profile, None).unwrap(),
+        ClockMode::Internal,
+        120,
+        500_000,
+    )
+    .unwrap();
+    for key in [69, 70] {
+        player
+            .accept(0, &[144, key, 100], InputSource::Both)
+            .unwrap();
+    }
+    assert_eq!(player.advance(0).unwrap().last().unwrap(), &[144, 69, 100]);
+    player
+        .accept(1_000, &[224, 0, 0], InputSource::Both)
+        .unwrap();
+    assert!(player.advance(125_000).is_err());
+    let notes = player.take_events().notes;
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].key, 69);
+    assert_eq!(player.stop(125_000).unwrap(), [vec![128, 69, 0]]);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn tuning_wire_traces_match_python() {
     let cases: toml::Value =
         toml::from_str(include_str!("../../../conformance/tuning.toml")).unwrap();

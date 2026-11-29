@@ -121,6 +121,25 @@ def test_overflow_ends_play_and_releases_sounding_output(
     assert host.output.messages == [[0x90, 60, 100], [0x80, 60, 0]]
 
 
+def test_host_releases_sent_notes_when_playback_and_player_stop_fail(
+    host: Backend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail_playback(_: float) -> None:
+        raise InputOverflow("playback failed")
+
+    def fail_stop(self: midi.MidiPlayer, at_ns: int) -> list[Message]:
+        raise ValueError("player stop failed")
+
+    monkeypatch.setattr(midi, "sleep", fail_playback)
+    monkeypatch.setattr(midi.MidiPlayer, "stop", fail_stop)
+    errors = StringIO()
+    monkeypatch.setattr(midi, "stderr", errors)
+    with pytest.raises(InputOverflow, match="playback failed"):
+        midi.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run()
+    assert host.output.messages == [[0x90, 60, 100], [0x80, 60, 0]]
+    assert "player stop failed" in errors.getvalue()
+
+
 def test_overflow_preserves_a_release_already_produced_by_input(
     host: Backend,
     monkeypatch: pytest.MonkeyPatch,

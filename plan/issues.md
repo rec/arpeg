@@ -2,96 +2,62 @@
 
 Reviewed 2026-11-29 against `afa052b`. This is a static review of the Python
 reference, Rust core and MIDI hosts, WebAssembly adapters, browser examples,
-and release workflow. The triggers below follow from the code. Runtime and
-hardware behavior still need verification. A separate Rust enveLFO migration
-appeared in the working tree during the review and was left outside this audit.
+and release workflow. The P1 update records the fixes and their device-free
+regressions. Findings that depend on native MIDI behavior still need hardware
+qualification.
 
 ## P1 · Crashes, stuck output, and loss of progress
 
-### 1. External clock has a built-in session end
+### Fixes delivered
 
-At 120 BPM, a continuous 24-pulse-per-beat clock reaches one million
-observations after about 5 hours 47 minutes. Both clocks then reject the next
-observation, terminating live playback. Repeated timestamps and pulses received
-while transport is stopped consume the same budget because the append precedes
-those checks. Keep live clock acquisition independent of the lifetime of any
-diagnostic or replay history. Verify a session can cross the existing cap while
-preserving clock phase and cancellation. [Python clock](../arpeg/clock.py#L66)
-and [Rust clock](../crates/arpeg-core/src/clock.rs#L84).
+- **1. External clock history.** Both clocks retain the first million
+   observations and continue processing transport after the diagnostic cap.
+   Tests fill the ledger and verify phase advancement and Stop past the cap.
+- **2. Release failures.** Both delivery ledgers attempt releases for other
+   owned keys after a send fails and report the affected channel and key.
+   Native hosts still attempt ledger cleanup when player Stop fails. A fake
+   Python host verifies that cleanup preserves the original playback failure.
+- **3. Scheduled MIDI realization.** Both players roll back ownership,
+   expression, and lifecycle changes when batch assembly fails, keeping the
+   pending batch available for correction or cancellation. The bend regression
+   verifies that Stop returns the previously delivered note's release.
+- **4. Rhythm catch-up.** Held and captured engines reject calls spanning more
+   than 4,096 rhythm steps per lane. Held-engine Stop locates the new rhythm
+   position directly. Offline rendering rejects horizons beyond one million
+   rhythm steps. Device-free tests cover an oversized live advance followed by
+   release, and an oversized silent file render.
+- **6. Malformed Rust inputs.** The portable Rust player validates MIDI before
+   accessing message bytes. The transport clock rejects missing or short Song
+   Position data, and the file renderer rejects zero ticks per beat. These
+   cases are covered by device-free tests.
 
-### 2. One failed Note Off prevents cleanup of other owned notes
+### 3. Keep direct MIDI operations consistent when a later conversion fails
 
-Both delivery ledgers abort cleanup on the first failed send. A transient or
-message-specific failure on one channel therefore prevents release attempts on
-other channels. Python also evaluates `player.stop()` before entering delivery
-cleanup, so a failure there skips the wire ledger completely. Rust falls back to
-the ledger in that case, but discards the player-stop error. Test a failure on
-the first release followed by a successful release on another channel. Preserve
-the original failure and report which releases could not be sent.
-[Python delivery](../arpeg/output.py#L56),
-[Python host](../arpeg/midi.py#L324),
-[Rust delivery](../crates/arpeg-midi/src/output.rs#L63), and
-[Rust host](../crates/arpeg-midi/src/live.rs#L315).
-
-### 3. Failed realization can leave owners for MIDI the caller never received
-
-Note realization mutates owners and lifecycle notifications before validating
-every bend and assembling the full return batch. A later event can fail and
-discard the local batch, including a release for a previously delivered note
-whose owner has already been removed. Python then leaves `scheduled` populated,
-while Rust has already taken it. The standalone send ledgers cover some failure
-paths. An embedded caller using only the player can no longer infer from
-`stop()` which notes actually need release. Specify a common failure contract
-and test a batch with one valid release followed by an out-of-range bend.
-[Python realization](../arpeg/midi.py#L582),
-[Python ownership mutation](../arpeg/midi.py#L847),
-[Rust realization](../crates/arpeg-midi/src/player.rs#L324), and
-[Rust ownership mutation](../crates/arpeg-midi/src/player.rs#L644).
-
-### 4. Too many due steps can monopolize a host call
-
-Live catch-up advances one step at a time, even with an empty input bank or
-after filling the decision buffer. Held-engine pause also walks every skipped
-boundary before returning its releases. A very small positive grid step or
-a long gap between calls can block the MIDI loop or browser main thread long
-after there is room to emit anything. The file renderer has a similar
-unbounded loop even for silent input. Set explicit work limits and define how
-catch-up skips time without losing owned releases. Test a large jump with a
-dense grid, silence, and an actively sounding note.
-[Live catch-up](../crates/arpeg-core/src/engine.rs#L494),
-[Held pause](../crates/arpeg-core/src/engine.rs#L370),
-[Captured catch-up](../arpeg/history.py#L184), and
-[File rendering](../crates/arpeg-core/src/lib.rs#L182).
+Scheduled realization now rolls back failed batches. Direct operations still
+need a common failure contract. For example, accepting a live bend can render
+due transitions before validating the bend against the sounding pitch. If the
+bend fails, the earlier transitions can be lost to the caller. Extend the
+ownership guarantee to whole public calls without rolling back the transport
+or replaying consumed input implicitly.
+[Python accept](../arpeg/midi.py#L484) and
+[Rust accept](../crates/arpeg-midi/src/player.rs#L169).
 
 ### 5. History gets more expensive even when its playable window stays small
 
-History snapshots walk the entire capture on every rhythm step. Membership in
-`reported_notes` is a linear scan of a growing list or vector inside another
-scan over the notes. Rust also clones the entire raw event ledger, and both
-banks rebuild the candidate list before trimming it to the history size.
+History snapshots still walk the entire capture on every rhythm step. The
+first pass removed nested linear scans for reported note IDs. Rust still
+clones the entire raw event ledger, and both banks rebuild the candidate list
+before trimming it to the history size.
 `clear` advances the history floor but retains the ledger and event counter.
 History mode therefore slows with session age and eventually requires a
 restart at the one-million-event cap. Measure step cost with a fixed selectable
-window and a growing ledger. Define which controller and source state must
-survive an actual reset or eviction.
+window and a growing ledger. A bounded design needs a decision about how long
+to retain the raw ledger separately from the live window, and which controller
+and source state must survive eviction or reset.
 [Python snapshot](../arpeg/capture.py#L144),
 [Rust snapshot](../crates/arpeg-core/src/capture.rs#L235),
 [History clear](../arpeg/bank.py#L129), and
 [Capture limit](../arpeg/history.py#L71).
-
-### 6. Malformed input can panic in public Rust entry points
-
-`MidiPlayer::accept` indexes byte zero before checking length. A short channel
-pressure, pitch bend, or Song Position message can reach other unchecked byte
-accesses. The WASM wrapper parses input first, while direct Rust callers can hit
-the panic. Separately, the file renderer accepts a zero metrical division from
-midly and passes it to `Beat::new` as a denominator. A format-0 file containing
-only End of Track is sufficient to reach it. Both APIs return `Result` and
-should report these invalid inputs through it.
-[Rust player](../crates/arpeg-midi/src/player.rs#L169),
-[Clock byte access](../crates/arpeg-core/src/clock.rs#L84),
-[WASM validation](../crates/arpeg-wasm/src/lib.rs#L36), and
-[SMF division](../crates/arpeg-midi/src/lib.rs#L1371).
 
 ### 7. A blocked native MIDI call can prevent Stop and cleanup
 
@@ -118,9 +84,9 @@ that packet's timestamp to the player's later time. This can move a note to
 the far side of an already emitted step. Define a delivery watermark or an
 explicit late-input policy, then test both interleavings with fake callbacks.
 [Python timestamp and enqueue](../arpeg/midi.py#L122),
-[Python clock clamp](../arpeg/midi.py#L967),
+[Python clock clamp](../arpeg/midi.py#L1014),
 [Rust callbacks](../crates/arpeg-midi/src/live.rs#L108), and
-[Rust clock clamp](../crates/arpeg-midi/src/player.rs#L834).
+[Rust clock clamp](../crates/arpeg-midi/src/player.rs#L866).
 
 ### 9. Rust and Python recover differently from damaged MIDI byte streams
 
@@ -131,7 +97,7 @@ messages. Python terminates playback on decoder diagnostics and checks for
 truncation on orderly exit. In Rust, a dropped or swallowed release can leave
 a held source active. Give both hosts one documented error policy and shared
 vectors for interrupted releases, interrupted SysEx, and truncated input.
-[Rust framer](../crates/arpeg-midi/src/live.rs#L357) and
+[Rust framer](../crates/arpeg-midi/src/live.rs#L361) and
 [Python decoder checks](../arpeg/midi.py#L221).
 
 ### 10. Both native consoles reject Clear for a mixed held/latched profile
@@ -153,7 +119,7 @@ read error to zero bytes and handles malformed UTF-8 as a clean stop. Python
 lets a read or decode exception escape the daemon reader, leaving playback
 running without console controls. Distinguish blank input, EOF, explicit Quit,
 and a failed reader. Keep playback failure and note cleanup observable.
-[Python reader](../arpeg/midi.py#L986) and
+[Python reader](../arpeg/midi.py#L1033) and
 [Rust reader](../crates/arpeg-midi/src/live.rs#L170).
 
 ### 12. Computed tuning still differs after the common uFor parsing upgrade
@@ -230,8 +196,8 @@ element of a list or vector. Draining a long fitted controller gesture shifts
 the remaining events on every pop. This compounds the snapshot costs in item 5.
 Measure cost against the existing dense breath test and retain exact tie-breaking
 order when choosing a queue representation.
-[Python gesture drain](../arpeg/history.py#L226) and
-[Rust gesture drain](../crates/arpeg-core/src/history.rs#L271).
+[Python gesture drain](../arpeg/history.py#L235) and
+[Rust gesture drain](../crates/arpeg-core/src/history.rs#L281).
 
 ### 19. The text demo retains released payloads and repeatedly rewrites its output
 
@@ -266,8 +232,8 @@ reset behavior. The captured path also uses `at` for a beat coordinate while
 `tick` can refer to capture-ledger time derived from host microseconds. Clarify
 these contracts at the call sites that compose the APIs, especially for callers
 resuming playback or supplying enveLFO observations.
-[Player stop and capture](../arpeg/midi.py#L625),
-[Held-engine stop](../crates/arpeg-core/src/engine.rs#L430),
+[Player stop and capture](../arpeg/midi.py#L672),
+[Held-engine stop](../crates/arpeg-core/src/engine.rs#L392),
 [Captured-engine processing](../arpeg/history.py#L184), and
 [Browser stop](../web/app.mjs#L56).
 

@@ -173,6 +173,7 @@ impl MidiPlayer {
         source: InputSource,
     ) -> Result<Vec<Vec<u8>>, &'static str> {
         self.check_ready()?;
+        midly::live::LiveEvent::parse(data).map_err(|_| "invalid MIDI message")?;
         let transport = matches!(data[0], 0xf8 | 0xfa | 0xfb | 0xfc | 0xf2);
         if transport {
             if matches!(source, InputSource::Notes)
@@ -186,11 +187,11 @@ impl MidiPlayer {
                 return Ok(match &mut self.engine {
                     Engine::Held(e) => {
                         let events = e.relocate(at);
-                        self.note_messages(events)?
+                        self.note_messages(&events)?
                     }
                     Engine::History(e) => {
                         let events = e.relocate(at, tick);
-                        self.history_messages(events)?
+                        self.history_messages(&events)?
                     }
                 });
             }
@@ -222,7 +223,7 @@ impl MidiPlayer {
             Engine::Held(e) => {
                 if expressive {
                     let events = e.before(at)?;
-                    output.extend(self.note_messages(events)?);
+                    output.extend(self.note_messages(&events)?);
                     self.expression.insert(data[0], data.to_vec());
                     if self.clock.active() {
                         output.extend(self.expression_messages(data, Source::Current, &[])?);
@@ -234,7 +235,7 @@ impl MidiPlayer {
                 } else {
                     e.note_off(at, data[1])?
                 };
-                output.extend(self.note_messages(events)?);
+                output.extend(self.note_messages(&events)?);
             }
             Engine::History(e) => {
                 let tick = tick
@@ -258,7 +259,7 @@ impl MidiPlayer {
                     .ordinal
                     .checked_add(1)
                     .ok_or("too many simultaneous MIDI messages")?;
-                output.extend(self.history_messages(events)?);
+                output.extend(self.history_messages(&events)?);
                 if expressive {
                     self.expression.insert(data[0], data.to_vec());
                     if self.clock.active() {
@@ -351,12 +352,46 @@ impl MidiPlayer {
         {
             return Err("expression requires scheduling each attack boundary");
         }
-        for (lane, value, _) in &samples {
+        if scheduled.notes.is_empty()
+            && scheduled.history.is_empty()
+            && !scheduled.release
+            && samples.is_empty()
+        {
+            self.scheduled = None;
+            return Ok(Vec::new());
+        }
+        let ownership = self.sounding.clone();
+        let offsets = self.channel_offsets.clone();
+        let expression = self.envelfo_expression.clone();
+        let occurrence = self.next_occurrence;
+        let note_count = self.notes.len();
+        let exhausted = self.notes_exhausted;
+        let suppressed = self.suppressed_note;
+        let scheduled = self.scheduled.take().expect("checked scheduled batch");
+        let result = self.realize_batch(&scheduled, &samples);
+        if result.is_err() {
+            self.sounding = ownership;
+            self.channel_offsets = offsets;
+            self.envelfo_expression = expression;
+            self.next_occurrence = occurrence;
+            self.notes.truncate(note_count);
+            self.notes_exhausted = exhausted;
+            self.suppressed_note = suppressed;
+            self.scheduled = Some(scheduled);
+        }
+        result
+    }
+
+    fn realize_batch(
+        &mut self,
+        scheduled: &ScheduledMidi,
+        samples: &[(Lane, arpeg_core::Beat, Vec<u8>)],
+    ) -> Result<Vec<Vec<u8>>, &'static str> {
+        for (lane, value, _) in samples {
             self.envelfo_expression.insert(*lane, *value);
         }
-        let scheduled = self.scheduled.take().expect("checked scheduled batch");
-        let mut output = self.note_messages(scheduled.notes)?;
-        output.extend(self.history_messages(scheduled.history)?);
+        let mut output = self.note_messages(&scheduled.notes)?;
+        output.extend(self.history_messages(&scheduled.history)?);
         if scheduled.release {
             self.release_output(&mut output);
         }
@@ -367,7 +402,7 @@ impl MidiPlayer {
                 .map(|m| m[0] & 0xf)
                 .collect();
             for (_, _, data) in samples {
-                output.extend(self.expression_messages(&data, Source::Envelfo, &attacked)?);
+                output.extend(self.expression_messages(data, Source::Envelfo, &attacked)?);
             }
         }
         Ok(output)
@@ -380,11 +415,11 @@ impl MidiPlayer {
         output.extend(match &mut self.engine {
             Engine::Held(e) => {
                 let events = e.clear(at)?;
-                self.note_messages(events)?
+                self.note_messages(&events)?
             }
             Engine::History(e) => {
                 let events = e.clear(at, tick)?;
-                self.history_messages(events)?
+                self.history_messages(&events)?
             }
         });
         Ok(output)
@@ -426,7 +461,7 @@ impl MidiPlayer {
                 }
             }
         }
-        output.extend(self.history_messages(events)?);
+        output.extend(self.history_messages(&events)?);
         Ok(output)
     }
 
@@ -476,11 +511,11 @@ impl MidiPlayer {
                 match &mut self.engine {
                     Engine::Held(e) => {
                         let events = e.before(at)?;
-                        output.extend(self.note_messages(events)?);
+                        output.extend(self.note_messages(&events)?);
                     }
                     Engine::History(e) if at > e.processed_to => {
                         let events = e.before(at, tick.max(self.input_tick))?;
-                        output.extend(self.history_messages(events)?);
+                        output.extend(self.history_messages(&events)?);
                     }
                     _ => {}
                 }
@@ -494,11 +529,11 @@ impl MidiPlayer {
         match &mut self.engine {
             Engine::Held(e) => {
                 let events = e.control(at, port, value)?;
-                output.extend(self.note_messages(events)?);
+                output.extend(self.note_messages(&events)?);
             }
             Engine::History(e) => {
                 let events = e.control(at, tick.max(self.input_tick), port, value)?;
-                output.extend(self.history_messages(events)?);
+                output.extend(self.history_messages(&events)?);
             }
         }
         Ok(output)
@@ -554,7 +589,7 @@ impl MidiPlayer {
                 if cancelled {
                     Vec::new()
                 } else {
-                    self.note_messages(events)?
+                    self.note_messages(&events)?
                 }
             }
             Engine::History(e) => {
@@ -562,7 +597,7 @@ impl MidiPlayer {
                 if cancelled {
                     Vec::new()
                 } else {
-                    self.history_messages(events)?
+                    self.history_messages(&events)?
                 }
             }
         };
@@ -641,7 +676,7 @@ impl MidiPlayer {
         }
     }
 
-    fn note_messages(&mut self, events: Vec<OutputEvent>) -> Result<Vec<Vec<u8>>, &'static str> {
+    fn note_messages(&mut self, events: &[OutputEvent]) -> Result<Vec<Vec<u8>>, &'static str> {
         let mut output = Vec::new();
         for event in events {
             let channel = event.channel;
@@ -714,10 +749,7 @@ impl MidiPlayer {
         Ok(output)
     }
 
-    fn history_messages(
-        &mut self,
-        events: Vec<RealizedEvent>,
-    ) -> Result<Vec<Vec<u8>>, &'static str> {
+    fn history_messages(&mut self, events: &[RealizedEvent]) -> Result<Vec<Vec<u8>>, &'static str> {
         let mut output = Vec::new();
         let channel = self.channel;
         let settings = self.channels[&channel].clone();
@@ -780,7 +812,7 @@ impl MidiPlayer {
                 self.end_note(event.at, event.data[2], channel, 0);
             }
             let mut wire = expression::tuning_message(
-                event.data,
+                event.data.clone(),
                 self.channel_offsets.get(&channel).copied().unwrap_or(0.0),
                 settings.bend_range,
             )?;

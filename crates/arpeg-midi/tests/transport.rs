@@ -1,8 +1,58 @@
-use arpeg_core::{Beat, clock::ClockMode};
+use arpeg_core::{
+    Beat,
+    clock::{ClockMode, ClockObservation, TransportClock},
+};
 use arpeg_midi::{
     parse_profile,
     player::{InputSource, MidiPlayer},
 };
+
+#[test]
+fn external_clock_continues_and_stops_with_a_full_observation_history() {
+    let mut clock = TransportClock::new(ClockMode::External, 120, 500_000).unwrap();
+    clock.accept(0, &[0xfa]).unwrap();
+    clock.accept(0, &[0xf8]).unwrap();
+    clock
+        .observations
+        .resize_with(1_000_000, || ClockObservation {
+            at_us: 0,
+            data: Vec::new(),
+        });
+    clock.accept(20_833, &[0xf8]).unwrap();
+    assert!(clock.active());
+    assert_eq!(clock.beat, Beat::new(1, 24));
+    clock.accept(20_834, &[0xfc]).unwrap();
+    assert!(!clock.active());
+    assert_eq!(clock.observations.len(), 1_000_000);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn rejects_incomplete_input_and_still_stops_after_oversized_catch_up() {
+    let profile = include_str!("../../../conformance/up.toml");
+    let mut player = MidiPlayer::new(
+        parse_profile(profile, None).unwrap(),
+        ClockMode::Internal,
+        120,
+        500_000,
+    )
+    .unwrap();
+    for data in [&[][..], &[0xd0], &[0xe0, 0], &[0xf2, 0]] {
+        assert!(player.accept(0, data, InputSource::Both).is_err());
+    }
+    assert!(player.clock.accept(0, &[0xf2, 0]).is_err());
+    player
+        .accept(0, &[144, 60, 100], InputSource::Both)
+        .unwrap();
+    assert_eq!(player.advance(0).unwrap(), [vec![144, 60, 100]]);
+    assert!(
+        player
+            .advance(10_000_000_000)
+            .unwrap_err()
+            .contains("catch-up")
+    );
+    assert_eq!(player.stop(10_000_000_000).unwrap(), [vec![128, 60, 0]]);
+}
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]

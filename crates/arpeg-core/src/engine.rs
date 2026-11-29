@@ -370,12 +370,8 @@ impl<P: Processor> Arpeggiator<P> {
     pub fn pause(&mut self, at: Beat) -> Vec<P::Event> {
         let output = self.release_all(at);
         self.now = at;
-        while self.next_step < at {
-            self.next_step += self
-                .rhythm
-                .decide_step(self.step_index, self.ports.timing().gate, &self.patterns)
-                .duration;
-            self.step_index += 1;
+        if self.next_step < at {
+            (self.step_index, self.next_step) = self.rhythm.position(at);
         }
         output
     }
@@ -383,41 +379,7 @@ impl<P: Processor> Arpeggiator<P> {
     pub fn relocate(&mut self, at: Beat) -> Vec<P::Event> {
         let output = self.release_all(at);
         self.ports.cancel_pending();
-        match &self.rhythm {
-            Rhythm::Grid {
-                step,
-                swing,
-                groove,
-            }
-            | Rhythm::Euclidean {
-                step,
-                swing,
-                groove,
-                ..
-            } => {
-                (self.step_index, self.next_step) =
-                    crate::rhythm::grid_position(*step, *swing, at, groove.as_deref());
-            }
-            Rhythm::Pattern { steps, .. } => {
-                let cycle: Beat = (0..steps.len())
-                    .map(|i| {
-                        self.rhythm
-                            .decide_step(i as i64, self.ports.timing().gate, &self.patterns)
-                            .duration
-                    })
-                    .sum();
-                let cycles = (at / cycle).floor().to_integer();
-                self.next_step = cycle * cycles;
-                self.step_index = cycles * steps.len() as i64;
-                while self.next_step < at {
-                    self.next_step += self
-                        .rhythm
-                        .decide_step(self.step_index, self.ports.timing().gate, &self.patterns)
-                        .duration;
-                    self.step_index += 1;
-                }
-            }
-        }
+        (self.step_index, self.next_step) = self.rhythm.position(at);
         self.now = at;
         self.previous_key = None;
         self.rising = true;
@@ -496,6 +458,15 @@ impl<P: Processor> Arpeggiator<P> {
         through: Beat,
         inclusive: bool,
     ) -> Result<Vec<P::Event>, &'static str> {
+        if through > self.next_step {
+            let (index, onset) = self.rhythm.position(through);
+            let due = index
+                .saturating_sub(self.step_index)
+                .saturating_add(i64::from(inclusive && onset == through));
+            if due > crate::rhythm::LIVE_STEP_LIMIT {
+                return Err("live rhythm catch-up exceeds 4096 steps");
+            }
+        }
         let mut output = Vec::new();
         loop {
             let next = self.next_deadline();

@@ -14,6 +14,29 @@ class RhythmDecision(BaseModel, frozen=True):
     accent: Fraction
 
 
+LIVE_STEP_LIMIT = 4096
+
+
+def rhythm_position(
+    rhythm: Grid | Euclidean | Pattern, at: Fraction
+) -> tuple[int, Fraction]:
+    if not isinstance(rhythm, Pattern):
+        return grid_position(
+            Fraction(rhythm.step.removesuffix(" beat")), rhythm.swing, at, rhythm.groove
+        )
+    durations = [Fraction(s.duration.removesuffix(" beat")) for s in rhythm.steps]
+    cycle = sum(durations, Fraction(0))
+    cycles = at // cycle
+    onset = cycles * cycle
+    index = cycles * len(durations)
+    for duration in durations:
+        if onset >= at:
+            break
+        onset += duration
+        index += 1
+    return index, onset
+
+
 def decide_step(
     rhythm: Grid | Euclidean | Pattern,
     index: int,

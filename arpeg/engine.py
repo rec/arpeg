@@ -34,7 +34,13 @@ from ufor.arpeggiator import (
 )
 
 from .chance import draw_below, interval_rank, transition_rank
-from .rhythm import RhythmDecision, decide_step, grid_position, starts_cycle
+from .rhythm import (
+    LIVE_STEP_LIMIT,
+    RhythmDecision,
+    decide_step,
+    rhythm_position,
+    starts_cycle,
+)
 from .timing_ports import TimingPorts
 
 Payload = TypeVar("Payload")
@@ -362,11 +368,8 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
         self.now = at
         rhythm = self.settings.rhythm
         assert isinstance(rhythm, (Grid, Euclidean, Pattern))
-        while self.next_step < at:
-            self.next_step += decide_step(
-                rhythm, self.step_index, self.settings.gate, self.settings.patterns
-            ).duration
-            self.step_index += 1
+        if self.next_step < at:
+            self.step_index, self.next_step = rhythm_position(rhythm, at)
         return events
 
     def relocate(self, at: Fraction) -> list[Event]:
@@ -375,25 +378,8 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
         assert self.ports is not None
         self.ports.pending.clear()
         rhythm = self.settings.rhythm
-        if isinstance(rhythm, Pattern):
-            cycle = sum(
-                (Fraction(s.duration.removesuffix(" beat")) for s in rhythm.steps),
-                Fraction(0),
-            )
-            cycles = at // cycle
-            self.next_step = cycles * cycle
-            self.step_index = cycles * len(rhythm.steps)
-            while self.next_step < at:
-                self.next_step += decide_step(
-                    rhythm, self.step_index, self.settings.gate, self.settings.patterns
-                ).duration
-                self.step_index += 1
-        else:
-            assert isinstance(rhythm, (Grid, Euclidean))
-            step = Fraction(rhythm.step.removesuffix(" beat"))
-            self.step_index, self.next_step = grid_position(
-                step, rhythm.swing, at, rhythm.groove
-            )
+        assert isinstance(rhythm, (Grid, Euclidean, Pattern))
+        self.step_index, self.next_step = rhythm_position(rhythm, at)
         self.now = at
         self.previous_note = None
         self.rising = True
@@ -407,14 +393,21 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
             raise ValueError("live time must not go backwards")
 
     def _process_until(self, through: Fraction, *, inclusive: bool) -> list[Event]:
+        rhythm = self.settings.rhythm
+        assert isinstance(rhythm, (Grid, Euclidean, Pattern))
+        if through > self.next_step:
+            index, onset = rhythm_position(rhythm, through)
+            if (
+                index - self.step_index + int(inclusive and onset == through)
+                > LIVE_STEP_LIMIT
+            ):
+                raise ValueError("live rhythm catch-up exceeds 4096 steps")
         events: list[Event] = []
         while (at := Arpeggiator.next_deadline(self)) < through or (
             inclusive and at == through
         ):
             events.extend(self._release_due(at))
             if self.next_step == at:
-                rhythm = self.settings.rhythm
-                assert isinstance(rhythm, (Grid, Euclidean, Pattern))
                 assert self.ports is not None
                 admitted = self.ports.begin_step(
                     at,

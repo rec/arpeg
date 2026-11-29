@@ -109,6 +109,36 @@ impl PatternStep {
 }
 
 impl Rhythm {
+    pub(crate) fn position(&self, at: Beat) -> (i64, Beat) {
+        match self {
+            Self::Grid {
+                step,
+                swing,
+                groove,
+            }
+            | Self::Euclidean {
+                step,
+                swing,
+                groove,
+                ..
+            } => grid_position(*step, *swing, at, groove.as_deref()),
+            Self::Pattern { steps, .. } => {
+                let cycle: Beat = steps.iter().map(PatternStep::duration).sum();
+                let cycles = (at / cycle).floor().to_integer();
+                let mut onset = cycle * cycles;
+                let mut index = cycles * steps.len() as i64;
+                for step in steps {
+                    if onset >= at {
+                        break;
+                    }
+                    onset += step.duration();
+                    index += 1;
+                }
+                (index, onset)
+            }
+        }
+    }
+
     /// The first cell of an authored rhythm loop, independently of hits and rotation.
     pub fn starts_cycle(&self, index: i64) -> bool {
         if !self.within_cycles(index) {
@@ -291,6 +321,8 @@ impl Rhythm {
         }
     }
 }
+
+pub(crate) const LIVE_STEP_LIMIT: i64 = 4096;
 
 /// Duration of a swung interval, independent of rhythm mask and loop length.
 pub fn grid_duration(step: Beat, swing: Beat, index: i64, groove: Option<&[Beat]>) -> Beat {

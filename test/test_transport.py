@@ -9,9 +9,35 @@ from middy.messages import Message
 from ufor.arpeggiator import ArpeggiatorScore
 from ufor.codec import parse_score
 
-from arpeg.clock import ClockMode, TransportClock
+from arpeg.clock import ClockMode, ClockObservation, TransportClock
 from arpeg.history import LiveHistoryArpeggiator
 from arpeg.midi import MidiPlayer, decode_message
+
+
+def test_external_clock_continues_and_stops_with_a_full_observation_history() -> None:
+    clock = TransportClock(mode=ClockMode.external)
+    clock.accept(0, [0xFA])
+    clock.accept(0, [0xF8])
+    clock.observations = [ClockObservation(at_us=0, data=[0xF8])] * 1_000_000
+    clock.accept(20_833, [0xF8])
+    assert clock.active
+    assert clock.beat == Fraction(1, 24)
+    clock.accept(20_834, [0xFC])
+    assert not clock.active
+    assert len(clock.observations) == 1_000_000
+
+
+def test_oversized_live_catch_up_keeps_stop_available() -> None:
+    profile = parse_score(Path("conformance/up.toml").read_text())
+    assert isinstance(profile, ArpeggiatorScore)
+    player = MidiPlayer(profile=profile)
+    player.accept(0, decode_message([144, 60, 100]))
+    assert [list(codecs.encode(m)) for m in player.advance(0)] == [[144, 60, 100]]
+    with pytest.raises(ValueError, match="catch-up"):
+        player.advance(10_000_000_000_000)
+    assert [list(codecs.encode(m)) for m in player.stop(10_000_000_000_000)] == [
+        [128, 60, 0]
+    ]
 
 
 @pytest.mark.parametrize(
