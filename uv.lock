@@ -3,7 +3,7 @@ revision = 3
 requires-python = ">=3.13"
 
 [options]
-exclude-newer = "2026-11-15T14:26:16.981044Z"
+exclude-newer = "2026-11-22T19:45:18.69238Z"
 exclude-newer-span = "P1W"
 
 [[package]]
@@ -128,8 +128,8 @@ wheels = [
 
 [[package]]
 name = "middy"
-version = "0.2.0"
-source = { git = "https://github.com/rec/middy?branch=main#4ab130ae0223a81aeab0cddf68073c282ea17315" }
+version = "0.3.0"
+source = { git = "https://github.com/rec/middy?branch=main#145a4808b4829782f260ed5afced53793f6a030f" }
 dependencies = [
     { name = "pydantic" },
     { name = "reccy" },
