@@ -1,4 +1,6 @@
+use std::io::{self, Write};
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, process};
 
 use arpeg_midi::{parse_profile, render_file};
@@ -31,7 +33,8 @@ fn run() -> Result<(), String> {
             let text = fs::read_to_string(profile).map_err(|e| e.to_string())?;
             let input = fs::read(input).map_err(|e| e.to_string())?;
             let rendered = render_file(&text, &input, Some(Path::new(profile)))?;
-            fs::write(output, rendered).map_err(|e| e.to_string())?;
+            replace_output(Path::new(output), |file| file.write_all(&rendered))
+                .map_err(|e| format!("write {output}: {e}"))?;
         }
         [_, command] if command == "list-ports" => list_ports(transport_worker()?)?,
         [_, command, profile, source, destination, bpm, options @ ..] if command == "play" => {
@@ -140,4 +143,55 @@ fn transport_worker() -> Result<SubprocessOptions, String> {
         args: vec!["--middy-worker".into()],
         ..SubprocessOptions::default()
     })
+}
+
+fn replace_output(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> io::Result<()>,
+) -> io::Result<()> {
+    let time = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(io::Error::other)?;
+    let temporary =
+        path.with_file_name(format!(".arpeg-{}-{}.tmp", process::id(), time.as_nanos()));
+    let mut file = fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(&temporary)?;
+    let written = write(&mut file).and_then(|()| file.sync_all());
+    drop(file);
+    let result = written.and_then(|()| fs::rename(&temporary, path));
+    if result.is_err() {
+        let _ = fs::remove_file(temporary);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Path, Write, fs, io, process, replace_output};
+
+    #[test]
+    fn failed_write_preserves_output_and_removes_temporary_file() {
+        let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target");
+        fs::create_dir_all(&target).unwrap();
+        let directory = target.join(format!("render-file-test-{}", process::id()));
+        fs::create_dir(&directory).unwrap();
+        let output = directory.join("output.mid");
+        fs::write(&output, b"previous").unwrap();
+
+        let error = replace_output(&output, |file| {
+            file.write_all(b"partial")?;
+            Err(io::Error::other("simulated disk full"))
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "simulated disk full");
+        assert_eq!(fs::read(&output).unwrap(), b"previous");
+        assert_eq!(fs::read_dir(&directory).unwrap().count(), 1);
+
+        replace_output(&output, |file| file.write_all(b"complete")).unwrap();
+        assert_eq!(fs::read(&output).unwrap(), b"complete");
+        fs::remove_file(output).unwrap();
+        fs::remove_dir(directory).unwrap();
+    }
 }

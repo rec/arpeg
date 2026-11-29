@@ -44,10 +44,11 @@ test('pointer and typing ownership cannot release each other’s held note', () 
     assert.equal(held.press('pointer:1', 60), false);
     assert.equal(held.press('KeyD', 64), true);
     assert.deepEqual(held.notes, [60, 64]);
+    assert.deepEqual(held.releaseTyping(), [64]);
     assert.equal(held.release('KeyA'), null);
-    assert.equal(held.release('missing'), null);
+    assert.deepEqual(held.notes, [60]);
     assert.equal(held.release('pointer:1'), 60);
-    assert.deepEqual(held.notes, [64]);
+    assert.deepEqual(held.notes, []);
 });
 
 test('irregular polling retains exact attack and gate spacing in the audio timeline', () => {
@@ -87,13 +88,18 @@ test('tempo changes flush old gates using the old tempo and schedule new steps u
     } finally { performance.dispose(); }
 });
 
-test('latch survives source release and stop, then resumes without a ghost sounding display', () => {
+test('latch survives a typing blur and stop, then resumes without a ghost sounding display', () => {
     const { performance, context, output } = instrument({ latch: true });
+    const held = new HeldKeys();
     try {
+        held.press('KeyA', 60);
         performance.dispatch('accept', new Uint8Array([144, 60, 100]), 'notes');
         performance.dispatch('advance');
         context.currentTime = 10.010;
-        performance.dispatch('accept', new Uint8Array([128, 60, 0]), 'notes');
+        for (const key of held.releaseTyping()) {
+            performance.dispatch('accept', new Uint8Array([128, key, 0]), 'notes');
+        }
+        assert.deepEqual(held.notes, []);
         context.currentTime = 10.130;
         performance.dispatch('advance');
         assert.equal(output.filter(e => e.port === 'note_start').length, 2);

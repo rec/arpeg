@@ -1,6 +1,7 @@
 name: Release builds and tests
 
 on:
+  workflow_dispatch:
   release:
     types: [published]
 
@@ -68,8 +69,8 @@ jobs:
       - name: Package standalone executable
         shell: bash
         env:
-          RELEASE_TAG: ${{ github.event.release.tag_name }}
-        run: uv run --no-sync python tools/package_native.py --version "$RELEASE_TAG" --target "${{ matrix.target }}" --binary "target/release/${{ matrix.executable }}" --output dist/native
+          BUILD_VERSION: ${{ github.event.release.tag_name || (github.ref_type == 'tag' && github.ref_name) || 'candidate' }}
+        run: uv run --no-sync python tools/package_native.py --version "$BUILD_VERSION" --target "${{ matrix.target }}" --binary "target/release/${{ matrix.executable }}" --output dist/native
       - name: Retain native downloads
         uses: actions/upload-artifact@v7
         with:
@@ -78,6 +79,7 @@ jobs:
           if-no-files-found: error
 
   publish-native:
+    if: github.event_name == 'release'
     needs: [test, wasm]
     runs-on: ubuntu-24.04
     permissions:

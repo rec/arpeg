@@ -106,16 +106,18 @@ newer generated note. Python/Rust tests cover exact refill boundaries, burst
 caps, failed sends, release velocity, and refused note-entry groups; a Python
 fake-port test verifies cleanup when the player has already selected a new note.
 
-Hosts timestamp callbacks, use 1 ms polling, and send due output immediately;
-they do not yet use driver timestamps or future output scheduling. There is no
+Hosts timestamp queue admission and sample each poll's time and packet count
+under the same lock. They use 1 ms polling and send due output immediately.
+Driver timestamps and future output scheduling are unavailable. There is no
 controller coalescer or pacing queue. A long stall can produce a late burst
 within capacity, or end a session when its configured output budget is exceeded.
 Sustained input overload also ends the session.
 The input limits cover arpeg's retained payload, not MIDI-library or driver buffers.
 The output budget estimates capacity, without measuring driver queue occupancy.
-Python receives raw MIDI 1 bytes through middy and maintains independent bounded
-decoders for note/shared-clock and separate-clock inputs. Decoder diagnostics,
-receive drops and sequence gaps end playback. Automated checks do not
+Both hosts receive raw MIDI 1 bytes through middy and maintain independent
+bounded decoders for note/shared-clock and separate-clock inputs. Decoder
+diagnostics and observed receive drops end playback. Python also checks packet
+sequence gaps. Automated checks do not
 establish a latency ceiling or prove device operation under a MIDI storm.
 
 Hardware verification is pending. When the devices are available:

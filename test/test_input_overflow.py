@@ -219,11 +219,11 @@ def test_register_error_during_a_tempo_command_ends_play_with_cleanup(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    commands: Inbox[str] | None = None
+    commands: Inbox[str | None] | None = None
     now = 0
 
     def command_thread(
-        *, target: object, args: tuple[Inbox[str]], daemon: bool
+        *, target: object, args: tuple[Inbox[str | None]], daemon: bool
     ) -> SimpleNamespace:
         nonlocal commands
         commands = args[0]
@@ -253,18 +253,91 @@ register_limits={low=60,high=72,boundary="error"}
 
 
 @pytest.mark.parametrize(
-    "data, diagnostic",
+    "boundary, data, diagnostic",
     [
-        (b"\xf6\x01", "UnexpectedData"),
-        (b"\xf9", "UndefinedStatus"),
-        (b"\xf0\x01\x90\x3c\x64", "InterruptedSysEx"),
+        line.split("\t")
+        for line in Path("conformance/damaged-midi-stream.tsv").read_text().splitlines()
     ],
 )
 def test_decoder_diagnostics_end_play_and_release_sent_notes(
-    host: Backend, monkeypatch: pytest.MonkeyPatch, data: bytes, diagnostic: str
+    host: Backend,
+    monkeypatch: pytest.MonkeyPatch,
+    boundary: str,
+    data: str,
+    diagnostic: str,
 ) -> None:
-    monkeypatch.setattr(midi, "sleep", lambda _: host.packet(data))
+    threads: list[midi.Thread] = []
+    monkeypatch.setattr(midi.Thread, "start", lambda t: threads.append(t))
+    monkeypatch.setattr(midi, "stdin", StringIO("quit\n"))
+    calls = 0
+
+    def damaged_packet(_: float) -> None:
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            host.packet(bytes.fromhex(data))
+        elif calls == 2 and boundary == "finish":
+            threads[0].run()
+        else:
+            pytest.fail("Damaged MIDI did not stop playback")
+
+    monkeypatch.setattr(midi, "sleep", damaged_packet)
     with pytest.raises(InputOverflow, match=diagnostic):
+        midi.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run()
+    assert host.output.messages == [[0x90, 60, 100], [0x80, 60, 0]]
+
+
+@pytest.mark.parametrize("tail", ["", "quit\n"])
+def test_console_clear_before_eof_or_quit_preserves_held_lane(
+    host: Backend, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tail: str
+) -> None:
+    profile = tmp_path / "mixed.toml"
+    profile.write_text(
+        Path("conformance/up.toml").read_text()
+        + """
+[body.lanes.latch]
+channel=2
+bank={kind='latched'}
+rhythm={kind='grid',step='1/4 beat'}
+"""
+    )
+    threads: list[midi.Thread] = []
+    monkeypatch.setattr(midi.Thread, "start", lambda t: threads.append(t))
+    monkeypatch.setattr(midi, "stdin", StringIO(f"  \nclear\n{tail}"))
+    now = 0
+
+    def command(_: float) -> None:
+        nonlocal now
+        now = 25_000_000
+        if threads:
+            threads.pop().run()
+
+    monkeypatch.setattr(midi, "perf_counter_ns", lambda: now)
+    monkeypatch.setattr(midi, "sleep", command)
+    midi.Play(profile=profile, source=0, destination=0).run()
+    assert host.output.messages == [
+        [0x90, 60, 100],
+        [0x91, 60, 100],
+        [0x81, 60, 0],
+        [0x80, 60, 0],
+    ]
+
+
+@pytest.mark.parametrize("console", ["\udcff\n", OSError("reader failed")])
+def test_failed_console_reader_releases_sounding_output(
+    host: Backend, monkeypatch: pytest.MonkeyPatch, console: str | OSError
+) -> None:
+    class Console:
+        def readline(self, size: int) -> str:
+            if isinstance(console, OSError):
+                raise console
+            return console
+
+    threads: list[midi.Thread] = []
+    monkeypatch.setattr(midi.Thread, "start", lambda t: threads.append(t))
+    monkeypatch.setattr(midi, "stdin", Console())
+    monkeypatch.setattr(midi, "sleep", lambda _: threads.pop().run())
+    with pytest.raises(InputOverflow, match="Console input failed"):
         midi.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run()
     assert host.output.messages == [[0x90, 60, 100], [0x80, 60, 0]]
 

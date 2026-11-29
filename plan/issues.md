@@ -2,7 +2,7 @@
 
 Reviewed 2026-11-29 against `afa052b`. This is a static review of the Python
 reference, Rust core and MIDI hosts, WebAssembly adapters, browser examples,
-and release workflow. The P1 update records the fixes and their device-free
+and release workflow. The P1 and P2 updates record fixes and device-free
 regressions. Findings that depend on native MIDI behavior still need hardware
 qualification.
 
@@ -58,118 +58,56 @@ the driver returning.
 
 ## P2 · Incorrect behavior and missing operational coverage
 
-### 8. Separate note and clock streams have an ordering race
+### Fixes delivered
 
-Each callback timestamps before it acquires the shared queue lock. A newer
-clock packet can enqueue first if the earlier note callback is preempted.
-Even with one callback stream, a packet can arrive after the loop sees an
-empty queue but before it advances playback. The next pass silently clamps
-that packet's timestamp to the player's later time. This can move a note to
-the far side of an already emitted step. Define a delivery watermark or an
-explicit late-input policy, then test both interleavings with fake callbacks.
-[Python timestamp and enqueue](../arpeg/midi.py#L122),
-[Python clock clamp](../arpeg/midi.py#L1014),
-[Rust callbacks](../crates/arpeg-midi/src/live.rs#L108), and
-[Rust clock clamp](../crates/arpeg-midi/src/player.rs#L866).
+- **8. Note and clock ordering.** Both hosts timestamp when a callback admits
+  a packet to the shared queue. Each poll takes a time and packet-count
+  watermark under the same lock, then advances only through that time.
+  Fake callbacks cover an earlier-started producer delayed past the watermark.
+- **9. Damaged MIDI streams.** Both hosts use middy's bounded decoder per
+  input. Decoder diagnostics terminate playback and trigger owned-note cleanup.
+  EOF and Quit check for unfinished messages. Shared fixtures cover interrupted
+  releases, interrupted SysEx, undefined status, stray data, and truncation.
+- **10. Clear with mixed banks.** Both consoles use the player's Clear
+  capability. A latched child can be cleared while the held lane continues.
+- **11. Console input failures.** Blank lines are ignored. EOF and Quit are
+  separate signals and follow earlier queued controls. Read and UTF-8 errors
+  surface through playback failure and use normal cleanup.
+- **12. Computed tuning with a denominator limit.** Rust uses the same checked
+  uFor arithmetic contract as Python. Shared tuning cases cover a normal
+  approximated ratio and a near-unison exact overflow.
+- **13. Browser focus loss.** Window blur releases typing ownership while
+  preserving pointer-owned notes and intentional latch state.
+- **14. Browser channel bends.** Entry and live bends affect only their MIDI
+  channel. The demo still supplies a single-channel profile and the synth uses
+  a fixed two-semitone bend range.
+- **15. Safe MIDI file replacement.** The render CLI writes and syncs a
+  temporary sibling before replacing the destination. A simulated partial write
+  verifies that the previous file survives and the temporary file is removed.
+- **17. Pre-publication release verification.** The release matrix also runs
+  by manual dispatch against the intended tag. It builds and archives native
+  and WebAssembly downloads in Actions. Only release runs can attach downloads
+  to a published release. The first manual GitHub candidate run is still pending.
+  [Release workflow](../.github/workflows/test.yml).
 
-### 9. Rust and Python recover differently from damaged MIDI byte streams
+### Still open and hardware verification
 
-The Rust framer discards an incomplete short message on a new status, ignores
-data without running status, and continues collecting SysEx through unexpected
-non-realtime status bytes. Rust also has no end-of-stream check for unfinished
-messages. Python terminates playback on decoder diagnostics and checks for
-truncation on orderly exit. In Rust, a dropped or swallowed release can leave
-a held source active. Give both hosts one documented error policy and shared
-vectors for interrupted releases, interrupted SysEx, and truncated input.
-[Rust framer](../crates/arpeg-midi/src/live.rs#L361) and
-[Python decoder checks](../arpeg/midi.py#L221).
-
-### 10. Both native consoles reject Clear for a mixed held/latched profile
-
-The console checks only the primary lane's bank. A held primary lane with a
-latched child therefore cannot be cleared from either native CLI, even though
-the player can clear the latched child and preserve the held lane. There is
-already a regression for the intended behavior at the Rust player boundary.
-Use the player capability when handling the command and verify console
-dispatch for that profile.
-[Python console](../arpeg/midi.py#L243),
-[Rust console](../crates/arpeg-midi/src/live.rs#L260), and
-[Mixed-lane regression](../crates/arpeg-midi/tests/strums_lanes.rs#L266).
-
-### 11. A blank console line is Quit, and input errors are inconsistently reported
-
-Pressing Enter on a blank line terminates either host. Rust converts a stdin
-read error to zero bytes and handles malformed UTF-8 as a clean stop. Python
-lets a read or decode exception escape the daemon reader, leaving playback
-running without console controls. Distinguish blank input, EOF, explicit Quit,
-and a failed reader. Keep playback failure and note cleanup observable.
-[Python reader](../arpeg/midi.py#L1033) and
-[Rust reader](../crates/arpeg-midi/src/live.rs#L170).
-
-### 12. Computed tuning still differs after the common uFor parsing upgrade
-
-With a denominator limit, Python raises on overflow in uFor's exact arithmetic.
-Rust reconstructs a floating-point ratio from semitones and approximates it
-locally. For example, with one note per octave and a period written as
-`1.000000000000000001`, moving two degrees above the root overflows the exact
-square in Python. Rust rounds the period to 1.0 and can play the root pitch.
-Decide whether playback should follow the uFor arithmetic contract or a shared
-playback-specific approximation, then cover both near-unison and ordinary
-ratios in one conformance fixture.
-[Python tuning](../arpeg/tuning.py#L70) and
-[Rust tuning](../crates/arpeg-core/src/tuning.rs#L14).
-
-### 13. The browser can miss typing-key releases on window focus loss
-
-The instrument listens for typing Key Up on its own document and stops on
-visibility change or page hide. A window can lose focus while the document
-remains visible. Releasing a typing key then can leave its owner active when
-the user returns. Release typing owners on blur and test that intentional latch
-and pointer ownership behave as specified.
-[Keyboard events](../web/app.mjs#L181) and
-[Page lifecycle](../web/app.mjs#L242).
-
-### 14. The browser synthesizer applies each channel's bend to every voice
-
-`Synth` has a single bend value and updates every active voice regardless
-of the status byte's channel. This is masked by the instrument UI's
-single-channel profile. Exposing existing multi-lane or tuned profiles in the
-browser would let one lane retune the other lanes. Make the supported boundary
-explicit before exposing those profiles. If the synth is meant to consume
-multi-channel player output, verify entry and live bends independently per
-channel. [Dispatch](../web/performance.mjs#L16) and
-[Synth bend](../web/synth.mjs#L71).
-
-### 15. MIDI file output can replace a good file with a partial result
-
-The CLI completes rendering in memory, then writes directly to the destination,
-truncating any existing file before the write succeeds. Disk-full or write
-failure can leave partial output, including when the requested output path is
-the input file. Define replacement semantics and test a failed write with an
-existing destination. [Render CLI](../crates/arpeg-midi/src/main.rs#L25).
-
-### 16. Native MIDI has diagnostics for some loss cases but no qualified recovery
-
-Port selection is by enumeration index on each invocation. A device reconnect
-or order change can make a previously recorded index identify a different device.
-The Rust steady-state loop checks drops and callback panic, and Python also checks
-for a closed input. The arpeg hosts provide no qualified reconnect and ownership
-reconciliation path. Decide whether to support explicit restart with stable
-selection or controlled reconnection. Investigate the behavior with the intended
-controller and synth before claiming either policy.
-[Rust device selection](../crates/arpeg-midi/src/live.rs#L88),
-[Rust loss checks](../crates/arpeg-midi/src/live.rs#L210),
-[Python loss checks](../arpeg/midi.py#L195), and
-[Hardware checks](../doc/performance.md#remaining-limitations-and-hardware-checks).
-
-### 17. Release verification can first fail after the release is public
-
-The platform and WebAssembly workflow runs on release publication. A packaging
-or platform failure can leave a published release without downloads. A focused
-pre-publication candidate check would catch that class of failure while
-preserving the choice to avoid running the full matrix on every commit.
-[Workflow trigger](../.github/workflows/test.yml#L1) and
-[Attachment gate](../.github/workflows/test.yml#L80).
+- **16. Native MIDI recovery.** Test unplug and reconnect with the intended
+  controller, separate clock source, and synth while notes are sounding. Check
+  which diagnostics each backend provides, whether indices change, and what
+  state is left at the destination after a failed send. The documented interim
+  procedure is an explicit restart after re-enumerating and confirming port names
+  and reconciling any residual notes at the destination. Hardware results are
+  needed to choose stable selection for restarts or controlled reconnection.
+  The [native host integration test](../crates/arpeg-midi/tests/native_host.rs)
+  uses virtual MIDI endpoints and remains outside device-free verification.
+- **8 and 9. Native input qualification.** Check note delivery around clock
+  boundaries and cleanup after damaged or interrupted input using the intended
+  native backends. The device-free regressions cover queue interleavings and
+  decoder behavior.
+- **13 and 14. Browser qualification.** Check window focus changes and
+  audible bend behavior in a browser. The device-free tests cover key ownership,
+  latch, scheduling, and oscillator parameter updates.
 
 ## P3 · Complexity, ownership, and naming
 

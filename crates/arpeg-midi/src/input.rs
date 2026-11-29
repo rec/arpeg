@@ -95,12 +95,29 @@ impl<T> Inbox<T> {
             value
         }))
     }
+
+    /// Sample playback time and the number of packets queued by then.
+    pub fn watermark<Tick>(&self, clock: impl FnOnce() -> Tick) -> Result<(Tick, usize), String> {
+        let failure = self.failure.0.lock().expect("input failure lock");
+        if let Some(reason) = failure.as_ref() {
+            return Err(reason.clone());
+        }
+        let state = self.state.lock().expect("input queue lock");
+        Ok((clock(), state.items.len()))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Inbox, InputFailure, InputLimits};
-    use std::{sync::Arc, thread};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        },
+        thread,
+    };
 
     #[test]
     fn draining_restores_count_and_bytes_in_fifo_order() {
@@ -120,6 +137,32 @@ mod tests {
         assert_eq!(inbox.pop().unwrap(), Some(2));
         assert_eq!(inbox.pop().unwrap(), Some(3));
         assert_eq!(inbox.pop().unwrap(), None);
+    }
+
+    #[test]
+    fn callback_timestamps_and_playback_cutoff_follow_queue_admission() {
+        let inbox = Inbox::new(InputLimits::default(), "MIDI input", Arc::default());
+        let now = AtomicUsize::new(20);
+        let clock = || now.fetch_add(1, Ordering::Relaxed);
+        thread::scope(|scope| {
+            let (started, wait_for_start) = mpsc::channel();
+            let (resume, wait_for_resume) = mpsc::channel();
+            let inbox = &inbox;
+            let note = scope.spawn(move || {
+                started.send(()).unwrap();
+                wait_for_resume.recv().unwrap();
+                inbox.put(1, || (clock(), "note"));
+            });
+            wait_for_start.recv().unwrap();
+            inbox.put(1, || (clock(), "clock"));
+            let cutoff = inbox.watermark(clock).unwrap();
+            resume.send(()).unwrap();
+            note.join().unwrap();
+            assert_eq!(cutoff, (21, 1));
+        });
+        assert_eq!(inbox.pop().unwrap(), Some((20, "clock")));
+        assert_eq!(inbox.watermark(clock).unwrap(), (23, 1));
+        assert_eq!(inbox.pop().unwrap(), Some((22, "note")));
     }
 
     #[test]

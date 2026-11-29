@@ -187,6 +187,12 @@ document.addEventListener('keydown', event => {
 document.addEventListener('keyup', event => {
     if (typingKeys.has(event.code)) perform(() => release(event.code));
 });
+window.addEventListener('blur', () => perform(() => {
+    for (const key of held.releaseTyping()) {
+        performance?.dispatch('accept', new Uint8Array([128, key, 0]), 'notes');
+    }
+    render();
+}));
 
 elements.play.addEventListener('click', async () => {
     if (starting) return;

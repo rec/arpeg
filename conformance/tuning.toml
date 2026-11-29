@@ -17,6 +17,12 @@ input = [[144,70,100]]
 output = [[224,75,65],[144,70,100]]
 
 [[cases]]
+name = "near-unison period overflows before denominator limiting"
+body = {tuning={source={notes_per_octave=1,octave_ratio="1.000000000000000001",denominator_limit=16}},bend_range=2}
+input = [[144,71,100]]
+unrealizable = true
+
+[[cases]]
 name = "ratio table"
 body = {tuning={source={ratios=["1","9/8","5/4"],repeat_ratio="2"}},bend_range=2}
 input = [[144,70,100]]

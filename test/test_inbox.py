@@ -1,5 +1,6 @@
 from concurrent.futures import ThreadPoolExecutor
 from queue import Empty
+from threading import Event
 
 import pytest
 
@@ -16,6 +17,31 @@ def test_draining_restores_byte_and_packet_capacity_in_fifo_order() -> None:
     assert inbox.get_nowait() == "third"
     with pytest.raises(Empty):
         inbox.get_nowait()
+
+
+def test_callback_timestamps_and_playback_cutoff_follow_queue_admission() -> None:
+    inbox = Inbox[tuple[int, str]](
+        packets=4, bytes=4, max_message_bytes=1, failure=InputFailure()
+    )
+    times = iter(range(20, 25))
+    started = Event()
+    resume = Event()
+
+    def delayed_note() -> None:
+        started.set()
+        assert resume.wait(2)
+        inbox.put_factory(1, lambda: (next(times), "note"))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        note = pool.submit(delayed_note)
+        assert started.wait(2)
+        inbox.put_factory(1, lambda: (next(times), "clock"))
+        assert inbox.watermark(times.__next__) == (21, 1)
+        resume.set()
+        note.result(timeout=2)
+    assert inbox.get_nowait() == (20, "clock")
+    assert inbox.watermark(times.__next__) == (23, 1)
+    assert inbox.get_nowait() == (22, "note")
 
 
 @pytest.mark.parametrize(

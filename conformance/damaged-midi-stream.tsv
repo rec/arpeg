@@ -1,0 +1,6 @@
+feed	80 3c 90 3c 64	InterruptedMessage
+feed	f0 01 90 3c 64	InterruptedSysEx
+feed	f6 01	UnexpectedData
+feed	f9	UndefinedStatus
+finish	80 3c	TruncatedMessage
+finish	f0 01	TruncatedSysEx

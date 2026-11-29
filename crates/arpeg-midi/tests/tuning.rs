@@ -92,6 +92,13 @@ fn tuning_wire_traces_match_python() {
                     .is_empty()
             );
         }
+        if case.get("unrealizable").and_then(toml::Value::as_bool) == Some(true) {
+            assert_eq!(
+                player.advance(0).unwrap_err(),
+                arpeg_core::tuning::TUNING_ERROR
+            );
+            continue;
+        }
         let expected: Vec<Vec<u8>> = case["output"]
             .as_array()
             .unwrap()

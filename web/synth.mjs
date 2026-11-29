@@ -7,7 +7,7 @@ export function envelopeLevel(elapsed, { attack, decay, sustain }) {
 
 export class Synth {
     voices = new Map();
-    bend = 0;
+    bends = new Map();
 
     constructor(context) {
         this.context = context;
@@ -24,13 +24,13 @@ export class Synth {
             const peak = event.velocity / 127 * 0.5;
             oscillator.type = settings.waveform;
             oscillator.frequency.value = 440 * 2 ** ((event.key - 69) / 12);
-            oscillator.detune.setValueAtTime(this.bend * 200, at);
+            oscillator.detune.setValueAtTime(this.bends.get(event.channel) ?? 0, at);
             gain.gain.setValueAtTime(0, at);
             gain.gain.linearRampToValueAtTime(peak, at + envelope.attack);
             gain.gain.linearRampToValueAtTime(peak * envelope.sustain, at + envelope.attack + envelope.decay);
             oscillator.connect(gain);
             gain.connect(this.master);
-            const voice = { oscillator, gain, envelope, peak, at, ended: false };
+            const voice = { oscillator, gain, envelope, peak, at, channel: event.channel, ended: false };
             this.voices.set(event.occurrence, voice);
             oscillator.onended = () => {
                 oscillator.disconnect();
@@ -69,10 +69,12 @@ export class Synth {
     }
 
     pitchBend(data, at) {
+        const channel = (data[0] & 15) + 1;
         const value = data[1] + data[2] * 128;
-        this.bend = (value - 8192) / (value < 8192 ? 8192 : 8191);
+        const cents = 200 * (value - 8192) / (value < 8192 ? 8192 : 8191);
+        this.bends.set(channel, cents);
         for (const voice of this.voices.values()) {
-            if (!voice.ended) voice.oscillator.detune.setValueAtTime(this.bend * 200, at);
+            if (!voice.ended && voice.channel === channel) voice.oscillator.detune.setValueAtTime(cents, at);
         }
     }
 

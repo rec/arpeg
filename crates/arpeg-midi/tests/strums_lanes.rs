@@ -268,6 +268,7 @@ fn clear_preserves_held_lanes_and_clears_latched_lanes() {
         "[lanes.latch]\nchannel=2\nbank={kind='latched'}\nrhythm={kind='grid',step='1/4 beat'}",
         ClockMode::Internal,
     );
+    assert!(player.can_clear());
     player.accept(0, &[144, 60, 90], InputSource::Both).unwrap();
     player.advance(0).unwrap();
     assert_eq!(player.clear(25_000).unwrap(), [vec![129, 60, 0]]);

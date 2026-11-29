@@ -187,14 +187,14 @@ pub fn prepare(value: &Value) -> Result<PreparedTuning, String> {
         first_note: tuning.root_note(),
         period: None,
         period_semitones: 0.0,
-        computed_limit: None,
+        computed: None,
     };
     match tuning.source() {
         Source::Computed(source) => {
             result.period = Some(source.notes_per_octave());
             result.period_semitones = 12.0 * pitch_logarithm(source.octave_ratio())?;
             result.pitches = vec![root];
-            result.computed_limit = Some(source.denominator_limit() as u64);
+            result.computed = Some(source.clone());
         }
         Source::Ratios(source) => {
             result.pitches = source

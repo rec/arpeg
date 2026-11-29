@@ -8,7 +8,8 @@ use crate::{
 };
 use arpeg_core::ports::REGISTER_RANGE_ERROR;
 use arpeg_core::tuning::TUNING_ERROR;
-use arpeg_core::{Bank, clock::ClockMode, ports::InputPort};
+use arpeg_core::{clock::ClockMode, ports::InputPort};
+use middy::codecs::{self, DecodeItem, Decoder};
 use middy::transport::{
     Input, InputOptions, Output, OutputConnection, OutputOptions, Packet, TimestampMode,
     subprocess::SubprocessOptions,
@@ -82,7 +83,6 @@ pub fn play(
     if clock_source.is_some() && mode != ClockMode::External {
         return Err("clock source requires external clock".into());
     }
-    let held = matches!(&profile, Profile::Classic(p) if p.bank == Bank::Held);
     let mut player = MidiPlayer::new(profile, mode, bpm, timeout_us).map_err(str::to_owned)?;
     let input_options = InputOptions {
         timestamps: TimestampMode::Off,
@@ -113,7 +113,6 @@ pub fn play(
     let clock_sender = Arc::clone(&receiver);
     let input_connection = input
         .connect(source, move |packet| {
-            let arrival = Instant::now();
             let Packet::Bytes(data) = packet.packet else {
                 return;
             };
@@ -122,7 +121,7 @@ pub fn play(
             } else {
                 InputSource::Both
             };
-            sender.put(data.len(), || (arrival, data, source));
+            sender.put(data.len(), || (Instant::now(), data, source));
         })
         .map_err(|e| format!("connect MIDI source: {e}"))?;
     let clock_connection = if separate {
@@ -145,11 +144,10 @@ pub fn play(
         Some(
             input
                 .connect(port, move |packet| {
-                    let arrival = Instant::now();
                     let Packet::Bytes(data) = packet.packet else {
                         return;
                     };
-                    clock_sender.put(data.len(), || (arrival, data, InputSource::Clock));
+                    clock_sender.put(data.len(), || (Instant::now(), data, InputSource::Clock));
                 })
                 .map_err(|e| format!("connect MIDI clock: {e}"))?,
         )
@@ -162,48 +160,15 @@ pub fn play(
     let stopped = Arc::new(AtomicBool::new(false));
     let signal = Arc::clone(&stopped);
     ctrlc::set_handler(move || signal.store(true, Ordering::SeqCst)).map_err(|e| e.to_string())?;
-    let keyboard = Arc::clone(&stopped);
     let commands = Arc::new(Inbox::new(
-        InputLimits {
-            packets: 32,
-            bytes: 32768,
-            max_message_bytes: 1024,
-        },
+        CONSOLE_LIMITS,
         "Console input",
         Arc::clone(&failure),
     ));
     let command_sender = Arc::clone(&commands);
     let command_failure = Arc::clone(&failure);
     thread::spawn(move || {
-        let stdin = io::stdin();
-        let mut reader = stdin.lock();
-        loop {
-            let mut line = Vec::new();
-            if (&mut reader)
-                .take(1025)
-                .read_until(b'\n', &mut line)
-                .unwrap_or(0)
-                == 0
-            {
-                break;
-            }
-            if line.len() > 1024 {
-                command_failure.fail("Console input overflow; play session ended".into());
-                return;
-            }
-            let Ok(line) = String::from_utf8(line) else {
-                break;
-            };
-            let command = line.trim();
-            if command.is_empty() || command == "quit" {
-                break;
-            }
-            command_sender.put(line.len(), || command.to_owned());
-            if command_failure.check().is_err() {
-                return;
-            }
-        }
-        keyboard.store(true, Ordering::SeqCst);
+        read_commands(io::stdin().lock(), &command_sender, &command_failure);
     });
     println!(
         "Playing with {mode:?} clock. Enter start, pause, continue, tempo BPM, gate FRACTION, density FRACTION, transposition SEMITONES, selection_offset RANKS, breath FRACTION, bend FRACTION, pressure FRACTION, record, commit, overdub, undo, clear, or quit."
@@ -212,8 +177,9 @@ pub fn play(
     let elapsed = |now: Instant| {
         i64::try_from(now.saturating_duration_since(origin).as_micros()).unwrap_or(i64::MAX)
     };
-    let mut notes = MidiMessages::new(limits.max_message_bytes);
-    let mut clocks = MidiMessages::new(limits.max_message_bytes);
+    let mut notes = Decoder::new(limits.max_message_bytes.saturating_sub(2).max(1))
+        .expect("positive SysEx limit");
+    let mut clocks = Decoder::new(notes.sysex_limit()).expect("positive SysEx limit");
     let mut result = (|| -> Result<(), String> {
         while !stopped.load(Ordering::SeqCst) {
             for connection in std::iter::once(&input_connection).chain(clock_connection.as_ref()) {
@@ -227,7 +193,8 @@ pub fn play(
             if let Some(error) = output.worker_failure() {
                 return Err(format!("MIDI output worker: {error}"));
             }
-            for _ in 0..limits.packets {
+            let (through, count) = receiver.watermark(Instant::now)?;
+            for _ in 0..count {
                 let Some((arrival, data, source)) = receiver.pop()? else {
                     break;
                 };
@@ -236,7 +203,8 @@ pub fn play(
                 } else {
                     &mut notes
                 };
-                for data in parser.feed(&data)? {
+                for item in parser.feed(&data) {
+                    let data = decode_item(item, limits.max_message_bytes)?;
                     send(
                         &mut output,
                         &mut delivery,
@@ -247,11 +215,17 @@ pub fn play(
                     )?;
                 }
             }
-            for _ in 0..32 {
+            for _ in 0..CONSOLE_LIMITS.packets {
                 let Some(command) = commands.pop()? else {
                     break;
                 };
-                let at = elapsed(Instant::now());
+                let Some(command) = command.filter(|c| c != "quit") else {
+                    for item in notes.finish().into_iter().chain(clocks.finish()) {
+                        decode_item(item, limits.max_message_bytes)?;
+                    }
+                    return failure.check();
+                };
+                let at = elapsed(through);
                 let messages = match command.as_str() {
                     "start" => player.accept(at, &[0xfa], InputSource::Both),
                     "pause" => player.accept(at, &[0xfc], InputSource::Both),
@@ -269,7 +243,7 @@ pub fn play(
                             continue;
                         }
                     },
-                    "clear" if !held => player.clear(at),
+                    "clear" if player.can_clear() => player.clear(at),
                     "clear" => {
                         eprintln!("clear requires a latched, history or phrase bank");
                         continue;
@@ -314,9 +288,7 @@ pub fn play(
                 &mut output,
                 &mut delivery,
                 origin,
-                player
-                    .advance(elapsed(Instant::now()))
-                    .map_err(str::to_owned)?,
+                player.advance(elapsed(through)).map_err(str::to_owned)?,
             )?;
             if player.take_events().exhausted {
                 eprintln!("Arpeggiator event buffers exhausted; skipped attacks or steps");
@@ -371,83 +343,81 @@ fn send(
     })
 }
 
-struct MidiMessages {
-    status: u8,
-    data: Vec<u8>,
-    sysex: Option<Vec<u8>>,
-    max_message_bytes: usize,
+fn decode_item(item: DecodeItem, max_message_bytes: usize) -> Result<Vec<u8>, String> {
+    let data = match item {
+        DecodeItem::Message(message) => codecs::encode(&message).map_err(|e| e.to_string())?,
+        DecodeItem::Diagnostic(diagnostic) => {
+            return Err(format!(
+                "MIDI decode {:?} at byte {}; play session ended",
+                diagnostic.kind, diagnostic.offset
+            ));
+        }
+    };
+    if data.len() > max_message_bytes {
+        return Err("MIDI message overflow; play session ended".into());
+    }
+    Ok(data)
 }
 
-impl MidiMessages {
-    fn new(max_message_bytes: usize) -> Self {
-        Self {
-            status: 0,
-            data: Vec::new(),
-            sysex: None,
-            max_message_bytes,
+fn read_commands(
+    mut reader: impl BufRead,
+    commands: &Inbox<Option<String>>,
+    failure: &InputFailure,
+) {
+    loop {
+        let mut line = Vec::new();
+        let size = match (&mut reader)
+            .take(CONSOLE_LIMITS.max_message_bytes as u64 + 1)
+            .read_until(b'\n', &mut line)
+        {
+            Ok(size) => size,
+            Err(error) => {
+                failure.fail(format!("Console input failed: {error}; play session ended"));
+                return;
+            }
+        };
+        if size > CONSOLE_LIMITS.max_message_bytes {
+            failure.fail("Console input overflow; play session ended".into());
+            return;
         }
-    }
-
-    fn feed(&mut self, bytes: &[u8]) -> Result<Vec<Vec<u8>>, String> {
-        let mut messages = Vec::new();
-        for &byte in bytes {
-            if byte >= 0xf8 {
-                messages.push(vec![byte]);
-                continue;
-            }
-            if let Some(sysex) = &mut self.sysex {
-                if sysex.len() == self.max_message_bytes {
-                    return Err("MIDI SysEx overflow; play session ended".into());
-                }
-                sysex.push(byte);
-                if byte == 0xf7 {
-                    messages.push(self.sysex.take().expect("active SysEx"));
-                }
-                continue;
-            }
-            if byte == 0xf0 {
-                self.sysex = Some(vec![byte]);
-                self.status = 0;
-                self.data.clear();
-                continue;
-            }
-            if byte >= 0x80 {
-                self.status = match byte {
-                    0x80..=0xef | 0xf1..=0xf3 => byte,
-                    _ => 0,
-                };
-                self.data.clear();
-                if self.status == 0 {
-                    messages.push(vec![byte]);
-                }
-                continue;
-            }
-            if self.status == 0 {
-                continue;
-            }
-            self.data.push(byte);
-            let needed = match self.status {
-                0xc0..=0xdf | 0xf1 | 0xf3 => 1,
-                _ => 2,
-            };
-            if self.data.len() == needed {
-                messages.push([&[self.status], self.data.as_slice()].concat());
-                self.data.clear();
-                if self.status >= 0xf0 {
-                    self.status = 0;
-                }
-            }
+        if size == 0 {
+            commands.put(0, || None);
+            return;
         }
-        if messages.iter().any(|m| m.len() > self.max_message_bytes) {
-            return Err("MIDI message overflow; play session ended".into());
+        let Ok(line) = String::from_utf8(line) else {
+            failure.fail("Console input failed: invalid UTF-8; play session ended".into());
+            return;
+        };
+        let command = line.trim();
+        if command.is_empty() {
+            continue;
         }
-        Ok(messages)
+        commands.put(size, || Some(command.to_owned()));
+        if command == "quit" || failure.check().is_err() {
+            return;
+        }
     }
 }
+
+const CONSOLE_LIMITS: InputLimits = InputLimits {
+    packets: 32,
+    bytes: 32768,
+    max_message_bytes: 1024,
+};
 
 #[cfg(test)]
 mod tests {
-    use super::MidiMessages;
+    use super::{CONSOLE_LIMITS, Inbox, InputFailure, decode_item, read_commands};
+    use middy::codecs::Decoder;
+    use std::sync::Arc;
+
+    fn feed(decoder: &mut Decoder, bytes: &[u8], limit: usize) -> Result<Vec<Vec<u8>>, String> {
+        decoder
+            .feed(bytes)
+            .into_iter()
+            .map(|item| decode_item(item, limit))
+            .collect()
+    }
 
     #[cfg(unix)]
     #[test]
@@ -467,53 +437,80 @@ mod tests {
     }
 
     #[test]
-    fn decodes_running_status_and_velocity_zero_releases() {
-        let mut parser = MidiMessages::new(65536);
-        assert!(parser.feed(&[0x90, 60]).unwrap().is_empty());
+    fn decodes_running_status_and_realtime_across_packets() {
+        let mut parser = Decoder::new(2).unwrap();
+        assert!(feed(&mut parser, &[0x90, 60], 4).unwrap().is_empty());
         assert_eq!(
-            parser.feed(&[100, 64, 90, 60, 0]).unwrap(),
+            feed(&mut parser, &[100, 64, 90, 60, 0, 0xf0, 1], 4).unwrap(),
             [vec![0x90, 60, 100], vec![0x90, 64, 90], vec![0x90, 60, 0]]
         );
-    }
-
-    #[test]
-    fn keeps_controller_bend_system_and_realtime_messages() {
-        let mut parser = MidiMessages::new(65536);
         assert_eq!(
-            parser.feed(&[0xb2, 2, 13, 0xe2, 64, 81]).unwrap(),
-            [vec![0xb2, 2, 13], vec![0xe2, 64, 81]]
-        );
-        assert_eq!(
-            parser.feed(&[0xf8, 0xc2, 7, 0xf0, 1]).unwrap(),
-            [vec![0xf8], vec![0xc2, 7]]
-        );
-        assert_eq!(
-            parser.feed(&[0xf8, 2, 0xf7]).unwrap(),
+            feed(&mut parser, &[0xf8, 2, 0xf7], 4).unwrap(),
             [vec![0xf8], vec![0xf0, 1, 2, 0xf7]]
         );
-    }
-
-    #[test]
-    fn sysex_limit_includes_delimiters_and_spans_packets() {
-        let mut parser = MidiMessages::new(4);
-        assert!(parser.feed(&[0xf0, 1]).unwrap().is_empty());
-        assert_eq!(
-            parser.feed(&[0xf8, 2, 0xf7]).unwrap(),
-            [vec![0xf8], vec![0xf0, 1, 2, 0xf7]]
+        assert!(
+            feed(&mut parser, &[0xf0, 1, 2, 3], 4)
+                .unwrap_err()
+                .contains("SysExTooLarge")
         );
-        assert!(parser.feed(&[0xf0, 1, 2, 3]).unwrap().is_empty());
-        assert!(parser.feed(&[0xf7]).unwrap_err().contains("SysEx overflow"));
     }
 
     #[test]
     fn fragmented_short_messages_also_obey_message_limit() {
-        let mut parser = MidiMessages::new(2);
-        assert!(parser.feed(&[0x90, 60]).unwrap().is_empty());
+        let mut parser = Decoder::new(1).unwrap();
+        assert!(feed(&mut parser, &[0x90, 60], 2).unwrap().is_empty());
         assert!(
-            parser
-                .feed(&[100])
+            feed(&mut parser, &[100], 2)
                 .unwrap_err()
                 .contains("message overflow")
         );
+    }
+
+    #[test]
+    fn damaged_streams_report_the_shared_diagnostics() {
+        for line in include_str!("../../../conformance/damaged-midi-stream.tsv").lines() {
+            let mut fields = line.split('\t');
+            let boundary = fields.next().unwrap();
+            let bytes: Vec<_> = fields
+                .next()
+                .unwrap()
+                .split_whitespace()
+                .map(|s| u8::from_str_radix(s, 16).unwrap())
+                .collect();
+            let diagnostic = fields.next().unwrap();
+            let mut parser = Decoder::new(65534).unwrap();
+            let result = feed(&mut parser, &bytes, 65536);
+            let error = if boundary == "finish" {
+                assert!(result.unwrap().is_empty());
+                decode_item(parser.finish().pop().unwrap(), 65536).unwrap_err()
+            } else {
+                result.unwrap_err()
+            };
+            assert!(error.contains(diagnostic), "{error}");
+        }
+    }
+
+    #[test]
+    fn console_ignores_blank_lines_and_delivers_commands_before_quit_or_eof() {
+        for tail in [b"quit\n".as_slice(), b""] {
+            let failure = Arc::new(InputFailure::default());
+            let commands = Inbox::new(CONSOLE_LIMITS, "Console input", Arc::clone(&failure));
+            let input = [b" \t\nclear\n", tail].concat();
+            read_commands(input.as_slice(), &commands, &failure);
+            assert_eq!(commands.pop().unwrap(), Some(Some("clear".into())));
+            assert_eq!(
+                commands.pop().unwrap(),
+                Some((!tail.is_empty()).then(|| "quit".into()))
+            );
+            assert_eq!(commands.pop().unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn invalid_console_utf8_reports_a_failed_reader() {
+        let failure = Arc::new(InputFailure::default());
+        let commands = Inbox::new(CONSOLE_LIMITS, "Console input", Arc::clone(&failure));
+        read_commands(&b"\xff\n"[..], &commands, &failure);
+        assert!(commands.pop().unwrap_err().contains("Console input failed"));
     }
 }

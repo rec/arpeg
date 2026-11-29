@@ -683,9 +683,12 @@ reference engines with the same presets and also isolates its MIDI clients
 by default. Python's `--no-isolated` selects in-process operation. Both
 hosts read MIDI channel 1 and output on the configured lane channels (channel 1
 by default). The default clock uses internal BPM; both
-hosts also accept external MIDI Clock and transport. They timestamp
-messages when the input callback runs in the host process, poll every
-millisecond, and send events immediately when due. Isolation adds transport
+hosts also accept external MIDI Clock and transport. They timestamp packets
+as the host callback admits them to the shared queue. Each poll advances only
+through the time sampled with that poll's queued packets. Note and clock input
+therefore follow queue admission order across connections. A fragmented message
+uses the time of its completing packet. Hosts poll every millisecond and send
+events immediately when due. Isolation adds transport
 overhead; both hosts disable backend timestamp capture and do not schedule
 future native output timestamps. The prior macOS virtual checks used meedee.
 Middy delivery, cleanup, and timing still need native qualification.
@@ -694,6 +697,9 @@ Published releases build native ZIP downloads for Apple Silicon and Intel Macs,
 Windows x64, and Linux x64. Once every native and WebAssembly check passes, the
 workflow attaches the executables, sample profiles, and SHA-256 checksums to the
 release. See [standalone download instructions](packaging/README-NATIVE.md).
+Before publishing, manually run **Release builds and tests** on the intended
+release tag to check the same matrix and inspect the artifacts. The manual run
+uploads Actions artifacts. Release attachments require a publication event.
 
 [Performance verification](doc/performance.md) records repeatable synthetic
 timing/load probes, dense-capture cleanup regressions, and remaining device-host
@@ -715,12 +721,15 @@ uv run --no-sync arpeg-python play --profile conformance/history-wind.toml --sou
 ```
 
 Use the indices listed by the host you intend to run; Python and Rust port
-enumeration need not use the same order. The Python host decodes raw chunks
+enumeration need not use the same order. Both hosts decode raw chunks
 with a bounded middy decoder per input. Running status, fragmented SysEx and
-interleaved real-time messages retain their protocol semantics. Decoder
-diagnostics, packet-sequence gaps and observed receive loss stop playback and
-attempt the existing owned-note cleanup, without retrying uncertain sends.
-Backend selection stays inside middy; the Rust host keeps its existing framer.
+interleaved real-time messages retain their protocol semantics. A decoder
+diagnostic stops playback and attempts owned-note cleanup. EOF and Quit also
+report an unfinished message on either decoded stream. Observed receive loss
+stops playback, including packet-sequence gaps detected by the Python host.
+After a disconnect or worker failure, restart with fresh port indices from
+`list-ports` and confirm the source and destination names. Clear any remaining
+sounding notes at the destination before restarting if delivery was uncertain.
 The Python CLI can select in-process operation with `--no-isolated` for both
 `list-ports` and `play`.
 
@@ -737,6 +746,11 @@ cargo run -p arpeg-midi -- play conformance/alternating.toml SOURCE_INDEX DESTIN
 cargo run -p arpeg-midi -- play conformance/history-wind.toml SOURCE_INDEX DESTINATION_INDEX 120
 ```
 
+`render-file` writes and syncs a temporary sibling before replacing the output
+path. This preserves an existing file on write failure, including when the
+output path is also the input path. An existing symlink is replaced at the
+output path itself.
+
 ### Input capacity
 
 Both play commands accept these positive integer limits:
@@ -752,7 +766,9 @@ packets. Overflow attempts to release owned output notes, reports an error, and
 ends the session. Restart playback to obtain fresh input state. There is no queue-age
 cutoff or controller coalescing. Console input is limited to 32 queued commands
 and 1024 UTF-8 bytes per line, including its newline, with the same overflow
-policy. Callbacks never wait for queue space.
+policy. Blank console lines are ignored. EOF and `quit` stop after earlier
+queued commands. A console read or UTF-8 error stops playback with a diagnostic
+and attempts owned-note cleanup. Callbacks never wait for queue space.
 
 These limits bound payload retained by arpeg, plus one packet being processed
 and one partial SysEx per input. Middy additionally maintains bounded receive

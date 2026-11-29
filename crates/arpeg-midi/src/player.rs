@@ -431,6 +431,13 @@ impl MidiPlayer {
         Ok(output)
     }
 
+    pub fn can_clear(&self) -> bool {
+        match &self.engine {
+            Engine::Held(engine) => engine.can_clear(),
+            Engine::History(_) => true,
+        }
+    }
+
     pub fn clear(&mut self, at_us: i64) -> Result<Vec<Vec<u8>>, &'static str> {
         self.output_transaction(|player| {
             let mut output = player.advance(at_us)?;

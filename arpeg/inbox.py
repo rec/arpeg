@@ -1,5 +1,6 @@
 """Capacity-limited callback queues with a shared, latched failure."""
 
+from collections.abc import Callable
 from queue import Queue
 from threading import Lock
 from typing import Generic, TypeVar
@@ -36,6 +37,9 @@ class Inbox(BaseModel, Generic[T]):
     queued_bytes: int = 0
 
     def put(self, value: T, size: int) -> None:
+        self.put_factory(size, lambda: value)
+
+    def put_factory(self, size: int, value: Callable[[], T]) -> None:
         with self.failure.lock:
             if self.failure.reason is not None:
                 return
@@ -46,8 +50,14 @@ class Inbox(BaseModel, Generic[T]):
             ):
                 self.failure.reason = f"{self.label} overflow; play session ended"
                 return
-            self.items.put_nowait((value, size))
+            self.items.put_nowait((value(), size))
             self.queued_bytes += size
+
+    def watermark(self, clock: Callable[[], int]) -> tuple[int, int]:
+        """Sample playback time and the number of packets queued by then."""
+        with self.failure.lock:
+            self.failure.check()
+            return clock(), self.items.qsize()
 
     def get_nowait(self) -> T:
         with self.failure.lock:

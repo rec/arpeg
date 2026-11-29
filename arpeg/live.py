@@ -185,12 +185,16 @@ class LiveArpeggiator(Arpeggiator[MusicalValue, LiveEvent]):
         events.extend(e for a in self.lanes.values() for e in a.stop(at))
         return sorted(events, key=lambda e: e.at)
 
+    @property
+    def can_clear(self) -> bool:
+        return any(
+            isinstance(a.profile.body.bank, LatchedBank)
+            for a in (self, *self.lanes.values())
+        )
+
     def clear(self, at: Fraction) -> list[LiveEvent]:
         if self.lanes:
-            if not any(
-                isinstance(a.profile.body.bank, LatchedBank)
-                for a in [self, *self.lanes.values()]
-            ):
+            if not self.can_clear:
                 raise ValueError("clear requires a latched bank")
             events = (
                 super().clear(at)

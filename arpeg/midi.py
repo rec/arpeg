@@ -110,7 +110,7 @@ class Play(BaseModel, frozen=True):
             max_message_bytes=self.max_message_bytes,
             failure=failure,
         )
-        commands = Inbox[str](
+        commands = Inbox[str | None](
             packets=32,
             bytes=32768,
             max_message_bytes=1024,
@@ -127,12 +127,13 @@ class Play(BaseModel, frozen=True):
             *,
             source: Literal["notes", "clock", "both"],
         ) -> None:
-            at = perf_counter_ns()
             if not isinstance(packet.packet, bytes):
                 with failure.lock:
                     failure.reason = failure.reason or "unexpected UMP on MIDI 1 input"
                 return
-            incoming.put((at, packet, source), len(packet.packet))
+            incoming.put_factory(
+                len(packet.packet), lambda: (perf_counter_ns(), packet, source)
+            )
 
         decoders = [
             codecs.Decoder(sysex_limit=max(1, self.max_message_bytes - 2)),
@@ -208,11 +209,9 @@ class Play(BaseModel, frozen=True):
                             raise RuntimeError("MIDI input closed; play session ended")
                     if output.worker_failure is not None:
                         raise output.worker_failure
-                    for _ in range(self.input_packets):
-                        try:
-                            at, packet, source = incoming.get_nowait()
-                        except Empty:
-                            break
+                    through, count = incoming.watermark(perf_counter_ns)
+                    for _ in range(count):
+                        at, packet, source = incoming.get_nowait()
                         index = int(source == "clock")
                         if (
                             packet.sequence is not None
@@ -243,29 +242,28 @@ class Play(BaseModel, frozen=True):
                             command = commands.get_nowait()
                         except Empty:
                             break
+                        if command is None or command == "quit":
+                            stopped = True
+                            break
                         messages: list[Message] = []
                         if command == "clear":
-                            if isinstance(profile.body.bank, arpeggiator.HeldBank):
+                            if not player.can_clear:
                                 print(
                                     "clear requires a latched, history or phrase bank",
                                     file=stderr,
                                 )
                             else:
-                                messages.extend(player.clear(perf_counter_ns()))
+                                messages.extend(player.clear(through))
                         elif command in ("start", "pause", "continue"):
                             status = {"start": 0xFA, "pause": 0xFC, "continue": 0xFB}[
                                 command
                             ]
                             messages.extend(
-                                player.accept(
-                                    perf_counter_ns(), decode_message([status])
-                                )
+                                player.accept(through, decode_message([status]))
                             )
                         elif command in ("record", "commit", "overdub", "undo"):
                             try:
-                                messages.extend(
-                                    player.capture(perf_counter_ns(), command)
-                                )
+                                messages.extend(player.capture(through, command))
                                 assert isinstance(player.engine, LiveHistoryArpeggiator)
                                 bank = player.engine.bank
                                 recording = bank.recording is not None
@@ -280,9 +278,7 @@ class Play(BaseModel, frozen=True):
                         elif command.startswith("tempo "):
                             try:
                                 messages.extend(
-                                    player.set_tempo(
-                                        perf_counter_ns(), int(command.split()[1])
-                                    )
+                                    player.set_tempo(through, int(command.split()[1]))
                                 )
                             except ValueError as error:
                                 print(str(error), file=stderr)
@@ -301,7 +297,7 @@ class Play(BaseModel, frozen=True):
                                 port, value = command.split()
                                 messages.extend(
                                     player.control(
-                                        perf_counter_ns(),
+                                        through,
                                         arpeggiator_ports.ArpeggiatorControl.model_validate(
                                             {"port": port, "value": value}
                                         ),
@@ -309,16 +305,15 @@ class Play(BaseModel, frozen=True):
                                 )
                             except ValueError as error:
                                 print(str(error), file=stderr)
-                        else:
-                            stopped = True
                         delivery.send(messages, perf_counter_ns(), send)
                     failure.check()
-                    if not stopped:
-                        delivery.send(
-                            player.advance(perf_counter_ns()),
-                            perf_counter_ns(),
-                            send,
-                        )
+                    if stopped:
+                        break
+                    delivery.send(
+                        player.advance(through),
+                        perf_counter_ns(),
+                        send,
+                    )
                     if player.take_events().exhausted:
                         print(
                             "Arpeggiator event buffers exhausted; "
@@ -682,6 +677,12 @@ class MidiPlayer(BaseModel):
             for _, _, data in samples:
                 output.extend(self._expression_messages(data, "envelfo", attacked))
         return output
+
+    @property
+    def can_clear(self) -> bool:
+        return isinstance(self.engine, LiveHistoryArpeggiator) or (
+            isinstance(self.engine, LiveArpeggiator) and self.engine.can_clear
+        )
 
     @_transactional_output
     def clear(self, at_ns: int) -> list[Message]:
@@ -1057,15 +1058,27 @@ def main() -> None:
         exit(str(error))
 
 
-def _read_commands(commands: Inbox[str]) -> None:
+def _read_commands(commands: Inbox[str | None]) -> None:
     while True:
-        line = stdin.readline(commands.max_message_bytes + 1)
-        size = len(line.encode())
+        try:
+            line = stdin.readline(commands.max_message_bytes + 1)
+            size = len(line.encode())
+        except (OSError, UnicodeError) as error:
+            with commands.failure.lock:
+                commands.failure.reason = commands.failure.reason or (
+                    f"Console input failed: {error}; play session ended"
+                )
+            return
+        if not line:
+            commands.put(None, 0)
+            return
         if size > commands.max_message_bytes:
             commands.put("", size)
             return
         command = line.strip()
-        if command in ("", "quit"):
+        if not command:
+            continue
+        if command == "quit":
             commands.put("quit", 4)
             return
         if command in (

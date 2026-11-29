@@ -82,9 +82,9 @@ Changing order, step, or latch restarts the player with keys currently held.
 Tempo, gate, and transpose use the existing live control API. Stop cancels
 queued sound and releases input keys; a latched chord survives Stop until
 cleared or replaced. Start resumes the paused transport. Leaving the page or
-hiding the tab stops playback; returning requires Start. Window focus is not a
-playback requirement, since embedded browsers can report the page as unfocused
-even while its controls are in use. An AudioContext that does not enter the
+hiding the tab stops playback; returning requires Start. A window blur releases
+typing keys while keeping pointer ownership and any latched chord. An
+AudioContext that does not enter the
 running state produces a visible startup error.
 Capture editing, sample playback, and external MIDI are not included here.
 
@@ -96,7 +96,9 @@ are converted to audio times with a **40 ms presentation delay**, so ordinary
 polling variation does not change note spacing. The player is never advanced
 ahead of live input. Pending events at a tempo change are drained under the old
 tempo before switching the conversion rate. Pitch-bend entry messages are
-scheduled with their attacks; live bend changes use the delayed input time.
+scheduled with attacks on their channel; live bend changes use the delayed input
+time. The synth tracks bends per MIDI channel and interprets each using a fixed
+two-semitone range. The instrument controls still create a single-channel profile.
 
 This adds 40 ms of input latency plus the browser/device audio latency. Stalls
 longer than that delay can still make notes late: past times are clamped to the

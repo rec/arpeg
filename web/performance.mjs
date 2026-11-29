@@ -28,7 +28,8 @@ export class Performance {
             } else if (kind === 0xe0) {
                 // Entry expression precedes its attack; a live change follows due notes.
                 const next = batch.notes[index];
-                const at = next?.port === 'note_start'
+                const channel = (data[0] & 15) + 1;
+                const at = next?.port === 'note_start' && next.channel === channel
                     ? audioTime(next.at, this.player.beat, this.bpm, now) : now + audioDelay;
                 this.synth.pitchBend(data, at);
             }

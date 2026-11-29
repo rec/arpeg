@@ -170,6 +170,10 @@ def test_shared_tuning_wire_traces(case: dict[str, object]) -> None:
     assert isinstance(inputs, list)
     for data in inputs:
         assert player.accept(0, decode_message(data)) == []
+    if case.get("unrealizable"):
+        with pytest.raises(RuntimeError, match="computed tuning"):
+            player.advance(0)
+        return
     assert [list(codecs.encode(m)) for m in player.advance(0)] == case["output"]
 
 

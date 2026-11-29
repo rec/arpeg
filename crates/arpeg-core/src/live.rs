@@ -151,8 +151,12 @@ impl LiveArpeggiator {
         Ok(events)
     }
 
+    pub fn can_clear(&self) -> bool {
+        self.bank != Bank::Held || self.lanes.iter().any(|l| l.bank != Bank::Held)
+    }
+
     pub fn clear(&mut self, at: Beat) -> Result<Vec<OutputEvent>, &'static str> {
-        if self.bank == Bank::Held && self.lanes.iter().all(|l| l.bank == Bank::Held) {
+        if !self.can_clear() {
             return Err("clear requires a latched bank");
         }
         let mut events = if self.bank == Bank::Held {

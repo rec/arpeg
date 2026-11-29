@@ -60,6 +60,16 @@ export class HeldKeys {
         return key !== undefined && ![...this.owners.values()].includes(key) ? key : null;
     }
 
+    releaseTyping() {
+        const released = [];
+        for (const owner of this.owners.keys()) {
+            if (!typingKeys.has(owner)) continue;
+            const key = this.release(owner);
+            if (key !== null) released.push(key);
+        }
+        return released;
+    }
+
     get notes() {
         return [...new Set(this.owners.values())].sort((a, b) => a - b);
     }
