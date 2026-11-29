@@ -124,10 +124,6 @@ from event-core timing, and record protocol/profile limits with release evidence
 - **MIDI hosts.** Qualify native middy delivery, transport-loss handling, and
   owned-note cleanup. Switch Python source configuration to a published middy
   wheel once the compatible release is available and check a clean install.
-- **enveLFO.** Move the optional Rust bridge from pinned `envelfo-core` to
-  `engelfo` once upstream can build its control runtime without middy's native
-  transport. Verify Python and Rust scheduling and continuation together,
-  including WebAssembly.
 
 ## Additional work beyond the prompt
 

@@ -11,7 +11,7 @@ use arpeg_core::{
     Beat,
     ports::{InputPort, OutputPort, PortEvent},
 };
-use envelfo_core::{
+use engelfo::{
     Error,
     patch::{ChildCommand, ChildEvent, ClockMapping, Node, Patch, PatchState},
     stages::OutputEvent,

@@ -159,14 +159,14 @@ to the host and must also be saved or drained consistently.
 
 ## Rust
 
-Build a normalized `envelfo_core::patch::Patch` with the same `wave` LFO,
+Build a normalized `engelfo::patch::Patch` with the same `wave` LFO,
 `attack` Envelope, and `breath`/`accent` outputs. Set Envelope `start` to
 `Start::Event` and `retrigger` to `Retrigger::Initial`. Then initialize:
 
 ```rust,ignore
 use arpeg_core::ports::InputPort;
 use arpeg_envelfo::EnveLFOBridge;
-use envelfo_core::{patch::Seconds, time::Time};
+use engelfo::{patch::Seconds, time::Time};
 
 let state = definition.initial(Time::ZERO, "patch", 0, None, &Seconds)?;
 let mut bridge = EnveLFOBridge::new(

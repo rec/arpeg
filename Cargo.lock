@@ -17,8 +17,9 @@ version = "0.1.0"
 dependencies = [
  "arpeg-core",
  "arpeg-midi",
- "envelfo-core",
+ "engelfo",
  "toml",
+ "wasm-bindgen-test",
 ]
 
 [[package]]
@@ -175,9 +176,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "envelfo-core"
+name = "engelfo"
 version = "0.1.0"
-source = "git+https://github.com/rec/envelfo?rev=b719734d0e7becf3828ebad29199fd8e40eca54b#b719734d0e7becf3828ebad29199fd8e40eca54b"
+source = "git+https://github.com/rec/envelfo?rev=2ce2778e5ae4602ce5e3a36fa0857c19b35373fc#2ce2778e5ae4602ce5e3a36fa0857c19b35373fc"
 dependencies = [
  "num-rational",
  "sha2",

@@ -7,7 +7,7 @@ use arpeg_midi::{
     parse_profile,
     player::{InputSource, MidiPlayer},
 };
-use envelfo_core::{
+use engelfo::{
     envelope::{Envelope, Marker, Retrigger, Segment, Start},
     lfo::{LFO, Shape},
     patch::{
@@ -17,7 +17,8 @@ use envelfo_core::{
     time::Time,
 };
 
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn composition_matches_python_wire_trace() {
     let trace: toml::Value = toml::from_str(include_str!(
         "../../../conformance/envelfo-composition.toml"
@@ -105,7 +106,8 @@ fn composition_matches_python_wire_trace() {
     }
 }
 
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn pending_delivery_survives_clone_without_replaying_a_hit() {
     let mut bridge = bridge(true);
     bridge.receive(Time::ZERO, &hit(0), &Seconds).unwrap();
@@ -139,7 +141,8 @@ fn pending_delivery_survives_clone_without_replaying_a_hit() {
     assert_eq!(saved.state.pending_count(), 1);
 }
 
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn same_time_hits_and_time_reversal_preserve_scheduler_contracts() {
     let mut bridge = bridge(false);
     bridge.receive(Time::ZERO, &hit(0), &Seconds).unwrap();
@@ -153,7 +156,8 @@ fn same_time_hits_and_time_reversal_preserve_scheduler_contracts() {
     assert_eq!(bridge, saved);
 }
 
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn invalid_expression_does_not_commit_an_observation() {
     let mut definition = definition(false);
     if let Node::LFO { body, .. } = &mut definition.children[0].node {
@@ -175,18 +179,19 @@ fn invalid_expression_does_not_commit_an_observation() {
     assert_eq!(bridge, saved);
 }
 
-#[test]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 fn host_tempo_maps_each_child_without_a_second_clock() {
     struct HostClock;
     impl ClockMapping for HostClock {
-        fn local_time(&self, child: &str, seconds: Time) -> Result<Time, envelfo_core::Error> {
+        fn local_time(&self, child: &str, seconds: Time) -> Result<Time, engelfo::Error> {
             if child == "attack" {
                 seconds.checked_mul(Time::from_integer(2))
             } else {
                 Ok(seconds)
             }
         }
-        fn host_time(&self, child: &str, local: Time) -> Result<Option<Time>, envelfo_core::Error> {
+        fn host_time(&self, child: &str, local: Time) -> Result<Option<Time>, engelfo::Error> {
             Ok(Some(if child == "attack" {
                 local.checked_div(Time::from_integer(2))?
             } else {
@@ -258,6 +263,7 @@ fn definition(retained: bool) -> Patch {
             duration: Some(Time::new(1, 4).unwrap()),
             to: 1.0,
             curve: 0.0,
+            approach: None,
         }],
     )
     .unwrap();
