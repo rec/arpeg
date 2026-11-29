@@ -98,6 +98,28 @@ the driver returning.
   before installing Python dependencies or building the standalone player.
   [Release workflow](../.github/workflows/test.yml).
 
+### Hosted release-candidate results
+
+The manual run at `8f74d6a` passed Windows x64, Intel macOS, Apple Silicon
+macOS, Linux x64, and WebAssembly. Both dependency lockfiles use middy
+`145a480`, which fixes MSVC 19.52 compilation of the vendored libremidi
+error callbacks while preserving their exception specifications. The Windows
+job built middy from source, passed the Python and Rust suites, and validated
+the standalone executable. The uploaded Windows ZIP contains `arpeg.exe`
+and matches its SHA-256 sidecar. Actions retained all six artifacts, and the
+publish job was skipped.
+[Middy fix](https://github.com/rec/middy/commit/145a4808b4829782f260ed5afced53793f6a030f) ·
+[Passing candidate run](https://github.com/rec/arpeg/actions/runs/46302814816).
+
+The first candidate at `9032419` failed on middy's source build for Windows
+and Intel macOS. MSVC reported C2065 and C2057 in `system_error2.hpp`.
+Intel macOS targeted 10.12, below middy's minimum. The rerun at `fa8ece7`
+resolved the Intel macOS deployment target and verified `minos 11.0` and
+the SHA-256 checksums of both Mac packages. Windows still reproduced the
+compiler errors in that run.
+[First candidate](https://github.com/rec/arpeg/actions/runs/46300299416) ·
+[macOS 11 candidate](https://github.com/rec/arpeg/actions/runs/46301288600).
+
 ### Still open and hardware verification
 
 - **16. Native MIDI recovery.** Test unplug and reconnect with the intended
@@ -113,24 +135,6 @@ the driver returning.
   boundaries and cleanup after damaged or interrupted input using the intended
   native backends. The device-free regressions cover queue interleavings and
   decoder behavior.
-- **17. Hosted release candidate.** The first manual run used `main` at
-  `9032419` on 2026-11-29. Linux x64, Apple Silicon macOS, and WebAssembly
-  passed. Actions retained two native archives and the browser instrument
-  and WebAssembly artifacts. The publish job was skipped.
-  Two source builds of the pinned middy revision `4ab130a` failed during
-  Python dependency installation. Windows MSVC
-  rejected the vendored libremidi header `system_error2.hpp` with C2065 and
-  C2057. Intel macOS passed a 10.12 deployment target to CMake, which rejected
-  it because middy requires macOS 11 or later.
-  [First candidate run](https://github.com/rec/arpeg/actions/runs/46300299416).
-
-  The manual rerun at `fa8ece7` passed Intel macOS, Apple Silicon macOS,
-  Linux x64, and WebAssembly. Both Mac archives passed SHA-256 verification,
-  and `vtool` reported `minos 11.0` in both packaged executables. The Mac
-  smoke checks ran on macOS 15. Windows still fails with C2065 and C2057
-  during middy's source build. Actions retained five artifacts, and the
-  publish job was skipped. The Windows build remains the release blocker.
-  [Candidate rerun](https://github.com/rec/arpeg/actions/runs/46301288600).
 
 ### Repeat the browser check
 
