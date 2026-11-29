@@ -4,8 +4,8 @@ This archive contains a native executable and three example profiles. It needs
 no Python, Rust compiler, enge, sample assets, or audio engine. It uses your
 operating system's MIDI service and the normal driver for your MIDI interface.
 MIDI transport uses middy with statically linked libremidi; no separate
-libremidi installation is required. The Rust executable does not use Python's
-optional process isolation, so an unresponsive native driver can block it.
+libremidi installation is required. The executable starts itself as a middy
+worker for native MIDI operations, with a five-second deadline per request.
 
 Download the archive for your platform from the GitHub release:
 
@@ -54,9 +54,9 @@ These limits cover arpeg's retained input; middy separately bounds native
 receive payloads to the configured input-byte budget per input client. Driver
 buffers and allocation/object overhead are outside those limits. Observed native
 receive drops or callback panics also end the session rather than silently
-continuing with incomplete note/clock state. Native sends and closes have no
-process-isolation deadline. Cleanup failures are reported; a successful send
-means backend acceptance, not confirmed instrument delivery.
+continuing with incomplete note/clock state. Cleanup failures are reported.
+An output timeout leaves instrument state uncertain. A successful send means
+backend acceptance, and instrument delivery still depends on the interface.
 
 Output bandwidth protection is disabled by default. Enable it with
 `--output-bytes-per-second RATE`; `--output-burst-bytes BYTES` sets the burst

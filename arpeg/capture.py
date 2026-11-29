@@ -32,6 +32,7 @@ class MidiCapture(BaseModel):
     controller_state: dict[str, EntryState] = Field(default_factory=dict)
     active: list[int] = Field(default_factory=list)
     reported_notes: list[str] = Field(default_factory=list)
+    discarded_notes: int = 0
     advanced_through: int | None = None
     closed: bool = False
 
@@ -70,7 +71,7 @@ class MidiCapture(BaseModel):
         )
         if onset:
             if note_id is None:
-                note_id = f"note-{len(self.segments)}"
+                note_id = f"note-{self.discarded_notes + len(self.segments)}"
             if any(n.note_id == note_id for n in self.segments):
                 raise ValueError("duplicate source note ID")
             if (
@@ -154,6 +155,9 @@ class MidiCapture(BaseModel):
         ):
             raise ValueError("capture time precedes source events")
         self.advanced_through = through_tick
+        return self._complete_through(through_tick)
+
+    def _complete_through(self, through_tick: int) -> list[SourceNote]:
         ready: list[SourceNote] = []
         reported = set(self.reported_notes)
         for index, segment in enumerate(self.segments):
@@ -174,7 +178,7 @@ class MidiCapture(BaseModel):
                 self.reported_notes.append(segment.note_id)
         return ready
 
-    def snapshot(self, through_tick: int) -> CapturedPhrase:
+    def snapshot(self, through_tick: int, *, floor: int = 0) -> CapturedPhrase:
         """Expose complete notes and the current source ledger while recording."""
         self.advance(through_tick)
         reported = set(self.reported_notes)
@@ -184,10 +188,67 @@ class MidiCapture(BaseModel):
             end_tick=through_tick,
             events=self.events,
             notes=[
-                self._source_note(n) for n in self.segments if n.note_id in reported
+                self._source_note(n)
+                for n in self.segments[floor:]
+                if n.note_id in reported
             ],
             prefix_events=self.prefix_events,
         )
+
+    def compact_history(self, capacity: int, floor: int) -> int:
+        """Keep selectable and incomplete notes and remap their ledger references."""
+        if self.events:
+            self._complete_through(self.events[-1].tick - 1)
+        reported = set(self.reported_notes)
+        visible = [
+            i
+            for i, n in enumerate(self.segments)
+            if i >= floor and n.note_id in reported
+        ]
+        cutoff = visible[-capacity] if len(visible) >= capacity else floor
+        kept = [
+            i
+            for i, n in enumerate(self.segments)
+            if i >= cutoff or n.note_id not in reported
+        ]
+        segment_indices = {old: new for new, old in enumerate(kept)}
+        self.discarded_notes += len(self.segments) - len(kept)
+        self.segments = [self.segments[i] for i in kept]
+        self.active = [segment_indices[i] for i in self.active]
+        self.reported_notes = [
+            n.note_id for n in self.segments if n.note_id in reported
+        ]
+
+        references = {len(self.events) - 1} if self.events else set()
+        for segment in self.segments:
+            references.add(segment.onset_event)
+            if segment.release_event is not None:
+                references.add(segment.release_event)
+            references.update(segment.expression_events)
+            references.update(segment.following_events)
+            references.update(
+                s.source_event
+                for s in segment.entry_state.values()
+                if s.source_event is not None
+            )
+        references.update(
+            s.source_event
+            for s in self.controller_state.values()
+            if s.source_event is not None
+        )
+        ordered = sorted(references)
+        indices = {old: new for new, old in enumerate(ordered)}
+        self.events = [self.events[i] for i in ordered]
+        self.prefix_events = [indices[i] for i in self.prefix_events if i in indices]
+        self.controller_state = _remap_entry_state(self.controller_state, indices)
+        for segment in self.segments:
+            segment.onset_event = indices[segment.onset_event]
+            if segment.release_event is not None:
+                segment.release_event = indices[segment.release_event]
+            segment.expression_events = [indices[i] for i in segment.expression_events]
+            segment.following_events = [indices[i] for i in segment.following_events]
+            segment.entry_state = _remap_entry_state(segment.entry_state, indices)
+        return sum(i < floor for i in kept)
 
     def _onset(self, index: int, key: int, velocity: int, note_id: str) -> None:
         tick = self.events[index].tick
@@ -271,3 +332,14 @@ class _Segment(BaseModel):
     release_velocity: int | None = None
     expression_events: list[int] = Field(default_factory=list)
     following_events: list[int] = Field(default_factory=list)
+
+
+def _remap_entry_state(
+    states: dict[str, EntryState], indices: dict[int, int]
+) -> dict[str, EntryState]:
+    return {
+        key: s.model_copy(update={"source_event": indices[s.source_event]})
+        if s.source_event is not None
+        else s
+        for key, s in states.items()
+    }

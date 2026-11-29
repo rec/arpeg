@@ -6,6 +6,7 @@ use arpeg_midi::{parse_profile, render_file};
 use arpeg_core::clock::ClockMode;
 use arpeg_midi::input::InputLimits;
 use arpeg_midi::live::{PlayOptions, list_ports, play};
+use middy::transport::subprocess::SubprocessOptions;
 
 fn main() {
     if let Err(error) = run() {
@@ -17,6 +18,10 @@ fn main() {
 fn run() -> Result<(), String> {
     let args: Vec<_> = env::args().collect();
     match args.as_slice() {
+        [_, command] if command == "--middy-worker" => {
+            ctrlc::set_handler(|| {}).map_err(|e| e.to_string())?;
+            middy::transport::subprocess::serve().map_err(|e| e.to_string())?;
+        }
         [_, command, profile] if command == "validate" => {
             let text = fs::read_to_string(profile).map_err(|e| e.to_string())?;
             parse_profile(&text, Some(Path::new(profile)))?;
@@ -28,7 +33,7 @@ fn run() -> Result<(), String> {
             let rendered = render_file(&text, &input, Some(Path::new(profile)))?;
             fs::write(output, rendered).map_err(|e| e.to_string())?;
         }
-        [_, command] if command == "list-ports" => list_ports()?,
+        [_, command] if command == "list-ports" => list_ports(transport_worker()?)?,
         [_, command, profile, source, destination, bpm, options @ ..] if command == "play" => {
             let text = fs::read_to_string(profile).map_err(|e| e.to_string())?;
             let profile = parse_profile(&text, Some(Path::new(profile)))?;
@@ -116,6 +121,7 @@ fn run() -> Result<(), String> {
                     output_bytes_per_second,
                     output_burst_bytes,
                 },
+                transport_worker()?,
             )?;
         }
         _ => {
@@ -126,4 +132,12 @@ fn run() -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+fn transport_worker() -> Result<SubprocessOptions, String> {
+    Ok(SubprocessOptions {
+        program: env::current_exe().map_err(|e| format!("locate MIDI worker: {e}"))?,
+        args: vec!["--middy-worker".into()],
+        ..SubprocessOptions::default()
+    })
 }

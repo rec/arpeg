@@ -15,6 +15,53 @@ fn event(tick: i64, ordinal: u32, data: &[u8]) -> MidiEvent {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn history_eviction_preserves_held_notes_and_controller_provenance() {
+    use arpeg_core::bank::{CaptureBank, CaptureMode};
+    let mut bank = CaptureBank::new(
+        CaptureMode::History(1),
+        Selection::Ascending,
+        false,
+        Profile::default(),
+    )
+    .unwrap();
+    bank.accept(event(0, 0, &[176, 2, 80])).unwrap();
+    for (tick, key) in [(1, 60), (3, 64)] {
+        bank.accept(event(tick, 0, &[144, key, 90])).unwrap();
+        bank.accept(event(tick + 1, 0, &[128, key, 0])).unwrap();
+    }
+    bank.accept(event(5, 0, &[144, 67, 90])).unwrap();
+    for tick in 6..4200 {
+        bank.accept(event(tick, 0, &[177, 1, 0])).unwrap();
+    }
+    bank.accept(event(4200, 0, &[128, 67, 20])).unwrap();
+    bank.advance(4200).unwrap();
+    bank.publish_step();
+    assert_eq!(bank.published[0].note_id, "note-2");
+    let phrase = bank.source("live").unwrap();
+    let ids = phrase
+        .notes
+        .iter()
+        .map(|n| n.note_id.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(ids, ["note-1", "note-2"]);
+    assert!(phrase.events.len() < 120);
+    let note = phrase.notes.last().unwrap();
+    assert_eq!(phrase.events[note.onset_event].data, [144, 67, 90]);
+    assert_eq!(
+        phrase.events[note.release_event.unwrap()].data,
+        [128, 67, 20]
+    );
+    let breath = note.entry_state["breath"].source_event.unwrap();
+    assert_eq!(phrase.events[breath].data, [176, 2, 80]);
+    bank.accept(event(4201, 0, &[144, 70, 90])).unwrap();
+    bank.accept(event(4202, 0, &[128, 70, 0])).unwrap();
+    bank.advance(4202).unwrap();
+    bank.publish_step();
+    assert_eq!(bank.published[0].note_id, "note-3");
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn completed_wind_note_plays_on_next_step_with_fitted_breath() {
     let mut arp = HistoryArpeggiator::new(
         arpeg_core::bank::CaptureMode::History(8),

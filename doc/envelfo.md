@@ -13,6 +13,10 @@ with uv); the bridge itself remains independent of middy and MIDI devices.
 
 ## Contract and scheduling phases
 
+The player retains the last successfully returned note ownership on an error.
+If direct input or a control fails after advancing the engine, call Stop to
+release those notes. Transport and consumed input retain their progress.
+
 The host owns time, tempo/transport observations, MIDI delivery, and observation
 cadence. A bridge connects one arpeg `hit` output to a Patch-owned Envelope's
 `start` command, and maps named Patch outputs to breath, bend, or pressure.

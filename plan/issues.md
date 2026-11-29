@@ -17,60 +17,44 @@ qualification.
    owned keys after a send fails and report the affected channel and key.
    Native hosts still attempt ledger cleanup when player Stop fails. A fake
    Python host verifies that cleanup preserves the original playback failure.
-- **3. Scheduled MIDI realization.** Both players roll back ownership,
-   expression, and lifecycle changes when batch assembly fails, keeping the
-   pending batch available for correction or cancellation. The bend regression
-   verifies that Stop returns the previously delivered note's release.
+- **3. MIDI output ownership.** Both players roll back ownership, expression,
+   and note lifecycle changes when a scheduled or direct operation fails.
+   Scheduled output remains available for correction or cancellation. Direct
+   calls retain transport and capture progress. Stop releases the last
+   successfully returned notes. Device-free bend regressions cover a failure
+   after assembling a due note handoff.
 - **4. Rhythm catch-up.** Held and captured engines reject calls spanning more
    than 4,096 rhythm steps per lane. Held-engine Stop locates the new rhythm
    position directly. Offline rendering rejects horizons beyond one million
    rhythm steps. Device-free tests cover an oversized live advance followed by
    release, and an oversized silent file render.
+- **5. Live history retention.** History automatically compacts the raw
+   ledger in batches. It retains the playable window, incomplete and held
+   notes, and controller entry events they still refer to. Evicted events
+   no longer count against the one-million-event limit. A retained window
+   that itself fills that limit still fails explicitly. Phrase recording
+   keeps its full ledger and existing limits. Device-free tests cross the
+   compaction threshold while a note is held and verify release data,
+   controller provenance, and note identity after eviction.
 - **6. Malformed Rust inputs.** The portable Rust player validates MIDI before
    accessing message bytes. The transport clock rejects missing or short Song
    Position data, and the file renderer rejects zero ticks per beat. These
    cases are covered by device-free tests.
+- **7. Rust native driver stalls.** The Rust executable now runs discovery,
+   sends, and closes through middy's subprocess transport. The worker uses
+   the same executable, with a five-second deadline per request. A fake
+   stalled worker verifies the discovery timeout without MIDI endpoints.
 
-### 3. Keep direct MIDI operations consistent when a later conversion fails
+### Hardware verification still open
 
-Scheduled realization now rolls back failed batches. Direct operations still
-need a common failure contract. For example, accepting a live bend can render
-due transitions before validating the bend against the sounding pitch. If the
-bend fails, the earlier transitions can be lost to the caller. Extend the
-ownership guarantee to whole public calls without rolling back the transport
-or replaying consumed input implicitly.
-[Python accept](../arpeg/midi.py#L484) and
-[Rust accept](../crates/arpeg-midi/src/player.rs#L169).
-
-### 5. History gets more expensive even when its playable window stays small
-
-History snapshots still walk the entire capture on every rhythm step. The
-first pass removed nested linear scans for reported note IDs. Rust still
-clones the entire raw event ledger, and both banks rebuild the candidate list
-before trimming it to the history size.
-`clear` advances the history floor but retains the ledger and event counter.
-History mode therefore slows with session age and eventually requires a
-restart at the one-million-event cap. Measure step cost with a fixed selectable
-window and a growing ledger. A bounded design needs a decision about how long
-to retain the raw ledger separately from the live window, and which controller
-and source state must survive eviction or reset.
-[Python snapshot](../arpeg/capture.py#L144),
-[Rust snapshot](../crates/arpeg-core/src/capture.rs#L235),
-[History clear](../arpeg/bank.py#L129), and
-[Capture limit](../arpeg/history.py#L71).
-
-### 7. A blocked native MIDI call can prevent Stop and cleanup
-
-The Rust host performs native sends and closes on the playback thread.
-Ctrl-C only sets a flag, which that thread observes after the current call
-returns. Python's in-process mode has the same exposure. This limitation is
-already documented. Qualification should establish how an operator recovers
-when an output send or close stalls and whether that mode can meet the
-intended deployment's shutdown requirements. There is no source-proven
-application lock cycle here. The risk is a call into the driver that does not
-return. [Rust signal handler](../crates/arpeg-midi/src/live.rs#L155),
-[Rust send and close](../crates/arpeg-midi/src/live.rs#L315), and
-[Native host limits](../doc/performance.md#remaining-limitations-and-hardware-checks).
+Verify Rust worker startup, child exit, Ctrl-C, and ordinary Stop cleanup on
+the supported host platforms. Test send and close stalls, disconnect and reconnect, timeout
+diagnostics, and whether the destination leaves notes sounding after an
+uncertain send. The worker deadline bounds the parent's wait for a response.
+After a failed send, the destination's state may still require manual
+reconciliation. Python's explicit `--no-isolated` mode remains dependent on
+the driver returning.
+[Native host limitations](../doc/performance.md#remaining-limitations-and-hardware-checks).
 
 ## P2 · Incorrect behavior and missing operational coverage
 

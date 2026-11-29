@@ -18,6 +18,19 @@ from arpeg.profile import parse_profile
 from arpeg.tuning import PreparedTuning
 
 
+def test_failed_live_bend_does_not_commit_the_due_note_handoff() -> None:
+    player = MidiPlayer(
+        profile=parse_profile(Path("conformance/nineteen.toml").read_text())
+    )
+    for key in [69, 70]:
+        player.accept(0, NoteOn(channel=1, note=key, velocity=100))
+    assert list(codecs.encode(player.advance(0)[-1])) == [144, 69, 100]
+    with pytest.raises(RuntimeError, match="bend range"):
+        player.accept(126_000_000, PitchBend(channel=1, value=-8192))
+    assert [note.key for note in player.take_events().notes] == [69]
+    assert [list(codecs.encode(m)) for m in player.stop(126_000_000)] == [[128, 69, 0]]
+
+
 def test_nineteen_divisions_encode_tuning_and_current_expression() -> None:
     player = MidiPlayer(
         profile=ArpeggiatorScore(

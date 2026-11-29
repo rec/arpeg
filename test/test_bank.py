@@ -124,6 +124,32 @@ def test_history_publishes_completed_notes_on_steps_with_a_bounded_bank() -> Non
     assert bank.publish_step() == [BankNote(capture_id="next", note_id="g")]
 
 
+def test_history_eviction_preserves_held_notes_and_controller_provenance() -> None:
+    bank = CaptureBank(mode="history", history_size=1)
+    bank.record("live", _timebase(), MidiCaptureProfile())
+    bank.accept(MidiEvent(tick=0, ordinal=0, data=[176, 2, 80]))
+    for tick, key in [(1, 60), (3, 64)]:
+        bank.accept(MidiEvent(tick=tick, ordinal=0, data=[144, key, 90]))
+        bank.accept(MidiEvent(tick=tick + 1, ordinal=0, data=[128, key, 0]))
+    bank.accept(MidiEvent(tick=5, ordinal=0, data=[144, 67, 90]))
+    for tick in range(6, 4200):
+        bank.accept(MidiEvent(tick=tick, ordinal=0, data=[177, 1, 0]))
+    bank.accept(MidiEvent(tick=4200, ordinal=0, data=[128, 67, 20]))
+    bank.advance(4200)
+    assert bank.publish_step() == [BankNote(capture_id="live", note_id="note-2")]
+    phrase = bank.source("live")
+    assert [n.note_id for n in phrase.notes] == ["note-1", "note-2"]
+    assert len(phrase.events) < 120
+    note = phrase.notes[-1]
+    assert phrase.events[note.onset_event].data == [144, 67, 90]
+    assert phrase.events[note.release_event].data == [128, 67, 20]
+    assert phrase.events[note.entry_state["breath"].source_event].data == [176, 2, 80]
+    bank.accept(MidiEvent(tick=4201, ordinal=0, data=[144, 70, 90]))
+    bank.accept(MidiEvent(tick=4202, ordinal=0, data=[128, 70, 0]))
+    bank.advance(4202)
+    assert bank.publish_step() == [BankNote(capture_id="live", note_id="note-3")]
+
+
 def test_phrase_replace_overdub_undo_and_clear_publish_revisions() -> None:
     bank = CaptureBank(mode="phrase")
     bank.record("first", _timebase(), MidiCaptureProfile())

@@ -172,103 +172,113 @@ impl MidiPlayer {
         data: &[u8],
         source: InputSource,
     ) -> Result<Vec<Vec<u8>>, &'static str> {
-        self.check_ready()?;
-        midly::live::LiveEvent::parse(data).map_err(|_| "invalid MIDI message")?;
-        let transport = matches!(data[0], 0xf8 | 0xfa | 0xfb | 0xfc | 0xf2);
-        if transport {
-            if matches!(source, InputSource::Notes)
-                || data[0] == 0xf8 && self.clock.mode == ClockMode::Internal
+        self.output_transaction(|player| {
+            player.check_ready()?;
+            midly::live::LiveEvent::parse(data).map_err(|_| "invalid MIDI message")?;
+            let transport = matches!(data[0], 0xf8 | 0xfa | 0xfb | 0xfc | 0xf2);
+            if transport {
+                if matches!(source, InputSource::Notes)
+                    || data[0] == 0xf8 && player.clock.mode == ClockMode::Internal
+                {
+                    return Ok(Vec::new());
+                }
+                let tick = player.elapsed(at_us);
+                if player.clock.accept(tick, data)? {
+                    let at = player.clock.beat;
+                    return Ok(match &mut player.engine {
+                        Engine::Held(e) => {
+                            let events = e.relocate(at);
+                            player.note_messages(&events)?
+                        }
+                        Engine::History(e) => {
+                            let events = e.relocate(at, tick);
+                            player.history_messages(&events)?
+                        }
+                    });
+                }
+                return Ok(if player.clock.active() {
+                    Vec::new()
+                } else {
+                    player.pause(tick)?
+                });
+            }
+            if matches!(source, InputSource::Clock) {
+                return Ok(Vec::new());
+            }
+            let expressive = matches!(data[0], 0xd0 | 0xe0) || data[0] == 0xb0 && data[1] == 2;
+            if matches!(player.engine, Engine::Held(_))
+                && !expressive
+                && (data.len() != 3 || !matches!(data[0], 0x80 | 0x90))
             {
                 return Ok(Vec::new());
             }
-            let tick = self.elapsed(at_us);
-            if self.clock.accept(tick, data)? {
-                let at = self.clock.beat;
-                return Ok(match &mut self.engine {
-                    Engine::Held(e) => {
-                        let events = e.relocate(at);
-                        self.note_messages(&events)?
-                    }
-                    Engine::History(e) => {
-                        let events = e.relocate(at, tick);
-                        self.history_messages(&events)?
-                    }
-                });
-            }
-            return Ok(if self.clock.active() {
-                Vec::new()
+            let tick = player.elapsed(at_us);
+            let was_active = player.clock.active();
+            let at = player.clock.advance(tick);
+            let mut output = if was_active && !player.clock.active() {
+                player.pause(tick)?
             } else {
-                self.pause(tick)?
-            });
-        }
-        if matches!(source, InputSource::Clock) {
-            return Ok(Vec::new());
-        }
-        let expressive = matches!(data[0], 0xd0 | 0xe0) || data[0] == 0xb0 && data[1] == 2;
-        if matches!(self.engine, Engine::Held(_))
-            && !expressive
-            && (data.len() != 3 || !matches!(data[0], 0x80 | 0x90))
-        {
-            return Ok(Vec::new());
-        }
-        let tick = self.elapsed(at_us);
-        let was_active = self.clock.active();
-        let at = self.clock.advance(tick);
-        let mut output = if was_active && !self.clock.active() {
-            self.pause(tick)?
-        } else {
-            Vec::new()
-        };
-        match &mut self.engine {
-            Engine::Held(e) => {
-                if expressive {
-                    let events = e.before(at)?;
-                    output.extend(self.note_messages(&events)?);
-                    self.expression.insert(data[0], data.to_vec());
-                    if self.clock.active() {
-                        output.extend(self.expression_messages(data, Source::Current, &[])?);
+                Vec::new()
+            };
+            match &mut player.engine {
+                Engine::Held(e) => {
+                    if expressive {
+                        let events = e.before(at)?;
+                        output.extend(player.note_messages(&events)?);
+                        player.expression.insert(data[0], data.to_vec());
+                        if player.clock.active() {
+                            output.extend(player.expression_messages(
+                                data,
+                                Source::Current,
+                                &[],
+                            )?);
+                        }
+                        return Ok(output);
                     }
-                    return Ok(output);
+                    let events = if data[0] == 0x90 && data[2] > 0 {
+                        e.note_on(at, data[1], data[2])?
+                    } else {
+                        e.note_off(at, data[1])?
+                    };
+                    output.extend(player.note_messages(&events)?);
                 }
-                let events = if data[0] == 0x90 && data[2] > 0 {
-                    e.note_on(at, data[1], data[2])?
-                } else {
-                    e.note_off(at, data[1])?
-                };
-                output.extend(self.note_messages(&events)?);
-            }
-            Engine::History(e) => {
-                let tick = tick
-                    .max(e.capture_to + i64::from(e.inclusive))
-                    .max(self.input_tick);
-                let events = if self.clock.active() && at > e.processed_to {
-                    e.before(at, tick)?
-                } else {
-                    Vec::new()
-                };
-                if tick != self.input_tick {
-                    self.input_tick = tick;
-                    self.ordinal = 0;
-                }
-                e.accept(MidiEvent {
-                    tick,
-                    ordinal: self.ordinal,
-                    data: data.to_vec(),
-                })?;
-                self.ordinal = self
-                    .ordinal
-                    .checked_add(1)
-                    .ok_or("too many simultaneous MIDI messages")?;
-                output.extend(self.history_messages(&events)?);
-                if expressive {
-                    self.expression.insert(data[0], data.to_vec());
-                    if self.clock.active() {
-                        output.extend(self.expression_messages(data, Source::Current, &[])?);
+                Engine::History(e) => {
+                    let tick = tick
+                        .max(e.capture_to + i64::from(e.inclusive))
+                        .max(player.input_tick);
+                    let events = if player.clock.active() && at > e.processed_to {
+                        e.before(at, tick)?
+                    } else {
+                        Vec::new()
+                    };
+                    if tick != player.input_tick {
+                        player.input_tick = tick;
+                        player.ordinal = 0;
+                    }
+                    e.accept(MidiEvent {
+                        tick,
+                        ordinal: player.ordinal,
+                        data: data.to_vec(),
+                    })?;
+                    player.ordinal = player
+                        .ordinal
+                        .checked_add(1)
+                        .ok_or("too many simultaneous MIDI messages")?;
+                    output.extend(player.history_messages(&events)?);
+                    if expressive {
+                        player.expression.insert(data[0], data.to_vec());
+                        if player.clock.active() {
+                            output.extend(player.expression_messages(
+                                data,
+                                Source::Current,
+                                &[],
+                            )?);
+                        }
                     }
                 }
             }
-        }
-        Ok(output)
+            Ok(output)
+        })
     }
 
     pub fn advance(&mut self, at_us: i64) -> Result<Vec<Vec<u8>>, &'static str> {
@@ -360,24 +370,37 @@ impl MidiPlayer {
             self.scheduled = None;
             return Ok(Vec::new());
         }
+        let scheduled = self.scheduled.take().expect("checked scheduled batch");
+        let result = self.output_transaction(|player| player.realize_batch(&scheduled, &samples));
+        if result.is_err() {
+            self.scheduled = Some(scheduled);
+        }
+        result
+    }
+
+    /// Retain the last returned MIDI state when assembling output fails.
+    fn output_transaction(
+        &mut self,
+        assemble: impl FnOnce(&mut Self) -> Result<Vec<Vec<u8>>, &'static str>,
+    ) -> Result<Vec<Vec<u8>>, &'static str> {
         let ownership = self.sounding.clone();
         let offsets = self.channel_offsets.clone();
-        let expression = self.envelfo_expression.clone();
+        let expression = self.expression.clone();
+        let envelfo_expression = self.envelfo_expression.clone();
         let occurrence = self.next_occurrence;
         let note_count = self.notes.len();
         let exhausted = self.notes_exhausted;
         let suppressed = self.suppressed_note;
-        let scheduled = self.scheduled.take().expect("checked scheduled batch");
-        let result = self.realize_batch(&scheduled, &samples);
+        let result = assemble(self);
         if result.is_err() {
             self.sounding = ownership;
             self.channel_offsets = offsets;
-            self.envelfo_expression = expression;
+            self.expression = expression;
+            self.envelfo_expression = envelfo_expression;
             self.next_occurrence = occurrence;
             self.notes.truncate(note_count);
             self.notes_exhausted = exhausted;
             self.suppressed_note = suppressed;
-            self.scheduled = Some(scheduled);
         }
         result
     }
@@ -409,60 +432,67 @@ impl MidiPlayer {
     }
 
     pub fn clear(&mut self, at_us: i64) -> Result<Vec<Vec<u8>>, &'static str> {
-        let mut output = self.advance(at_us)?;
-        let tick = self.elapsed(at_us);
-        let at = self.clock.advance(tick);
-        output.extend(match &mut self.engine {
-            Engine::Held(e) => {
-                let events = e.clear(at)?;
-                self.note_messages(&events)?
-            }
-            Engine::History(e) => {
-                let events = e.clear(at, tick)?;
-                self.history_messages(&events)?
-            }
-        });
-        Ok(output)
+        self.output_transaction(|player| {
+            let mut output = player.advance(at_us)?;
+            let tick = player.elapsed(at_us);
+            let at = player.clock.advance(tick);
+            output.extend(match &mut player.engine {
+                Engine::Held(e) => {
+                    let events = e.clear(at)?;
+                    player.note_messages(&events)?
+                }
+                Engine::History(e) => {
+                    let events = e.clear(at, tick)?;
+                    player.history_messages(&events)?
+                }
+            });
+            Ok(output)
+        })
     }
 
     pub fn capture(&mut self, at_us: i64, command: &str) -> Result<Vec<Vec<u8>>, &'static str> {
-        self.check_ready()?;
-        let Engine::History(engine) = &self.engine else {
-            return Err("capture controls require a phrase bank");
-        };
-        engine.check_control(command)?;
-        if command == "record" {
-            engine.check_record_budget(self.expression.len())?;
-        }
-        let capture_to = engine.capture_to + i64::from(engine.inclusive);
-        let tick = self.elapsed(at_us).max(self.input_tick + 1).max(capture_to);
-        let was_active = self.clock.active();
-        let at = self.clock.advance(self.wall_us);
-        let mut output = if was_active && !self.clock.active() {
-            self.pause(tick)?
-        } else {
-            Vec::new()
-        };
-        let Engine::History(engine) = &mut self.engine else {
-            unreachable!()
-        };
-        let events = engine.capture(command, at, tick)?;
-        self.input_tick = tick;
-        self.ordinal = 0;
-        if command == "record" {
-            for status in [0xb0, 0xe0, 0xd0] {
-                if let Some(data) = self.expression.get(&status) {
-                    engine.accept(MidiEvent {
-                        tick,
-                        ordinal: self.ordinal,
-                        data: data.clone(),
-                    })?;
-                    self.ordinal += 1;
+        self.output_transaction(|player| {
+            player.check_ready()?;
+            let Engine::History(engine) = &player.engine else {
+                return Err("capture controls require a phrase bank");
+            };
+            engine.check_control(command)?;
+            if command == "record" {
+                engine.check_record_budget(player.expression.len())?;
+            }
+            let capture_to = engine.capture_to + i64::from(engine.inclusive);
+            let tick = player
+                .elapsed(at_us)
+                .max(player.input_tick + 1)
+                .max(capture_to);
+            let was_active = player.clock.active();
+            let at = player.clock.advance(player.wall_us);
+            let mut output = if was_active && !player.clock.active() {
+                player.pause(tick)?
+            } else {
+                Vec::new()
+            };
+            let Engine::History(engine) = &mut player.engine else {
+                unreachable!()
+            };
+            let events = engine.capture(command, at, tick)?;
+            player.input_tick = tick;
+            player.ordinal = 0;
+            if command == "record" {
+                for status in [0xb0, 0xe0, 0xd0] {
+                    if let Some(data) = player.expression.get(&status) {
+                        engine.accept(MidiEvent {
+                            tick,
+                            ordinal: player.ordinal,
+                            data: data.clone(),
+                        })?;
+                        player.ordinal += 1;
+                    }
                 }
             }
-        }
-        output.extend(self.history_messages(&events)?);
-        Ok(output)
+            output.extend(player.history_messages(&events)?);
+            Ok(output)
+        })
     }
 
     pub fn capture_state(&self) -> Option<(bool, usize, usize)> {
@@ -482,61 +512,65 @@ impl MidiPlayer {
         port: InputPort,
         value: arpeg_core::Beat,
     ) -> Result<Vec<Vec<u8>>, &'static str> {
-        self.check_ready()?;
-        let sample = if let Some(lane) = expression::control_lane(port) {
-            let (_, _, data) = self.expression_sample(port, value)?;
-            Some((lane, data))
-        } else {
-            match &self.engine {
-                Engine::Held(e) => {
-                    PerformancePorts::check_control(port, value, e.chance.seed)?;
-                    for lane in &e.lanes {
-                        PerformancePorts::check_control(port, value, lane.chance.seed)?;
-                    }
-                }
-                Engine::History(e) => PerformancePorts::check_control(port, value, e.chance.seed)?,
-            }
-            None
-        };
-        let tick = self.elapsed(at_us);
-        let was_active = self.clock.active();
-        let at = self.clock.advance(tick);
-        let mut output = if was_active && !self.clock.active() {
-            self.pause(tick)?
-        } else {
-            Vec::new()
-        };
-        if let Some((lane, data)) = sample {
-            if self.clock.active() {
-                match &mut self.engine {
+        self.output_transaction(|player| {
+            player.check_ready()?;
+            let sample = if let Some(lane) = expression::control_lane(port) {
+                let (_, _, data) = player.expression_sample(port, value)?;
+                Some((lane, data))
+            } else {
+                match &player.engine {
                     Engine::Held(e) => {
-                        let events = e.before(at)?;
-                        output.extend(self.note_messages(&events)?);
+                        PerformancePorts::check_control(port, value, e.chance.seed)?;
+                        for lane in &e.lanes {
+                            PerformancePorts::check_control(port, value, lane.chance.seed)?;
+                        }
                     }
-                    Engine::History(e) if at > e.processed_to => {
-                        let events = e.before(at, tick.max(self.input_tick))?;
-                        output.extend(self.history_messages(&events)?);
+                    Engine::History(e) => {
+                        PerformancePorts::check_control(port, value, e.chance.seed)?
                     }
-                    _ => {}
+                }
+                None
+            };
+            let tick = player.elapsed(at_us);
+            let was_active = player.clock.active();
+            let at = player.clock.advance(tick);
+            let mut output = if was_active && !player.clock.active() {
+                player.pause(tick)?
+            } else {
+                Vec::new()
+            };
+            if let Some((lane, data)) = sample {
+                if player.clock.active() {
+                    match &mut player.engine {
+                        Engine::Held(e) => {
+                            let events = e.before(at)?;
+                            output.extend(player.note_messages(&events)?);
+                        }
+                        Engine::History(e) if at > e.processed_to => {
+                            let events = e.before(at, tick.max(player.input_tick))?;
+                            output.extend(player.history_messages(&events)?);
+                        }
+                        _ => {}
+                    }
+                }
+                player.envelfo_expression.insert(lane, value);
+                if player.clock.active() {
+                    output.extend(player.expression_messages(&data, Source::Envelfo, &[])?);
+                }
+                return Ok(output);
+            }
+            match &mut player.engine {
+                Engine::Held(e) => {
+                    let events = e.control(at, port, value)?;
+                    output.extend(player.note_messages(&events)?);
+                }
+                Engine::History(e) => {
+                    let events = e.control(at, tick.max(player.input_tick), port, value)?;
+                    output.extend(player.history_messages(&events)?);
                 }
             }
-            self.envelfo_expression.insert(lane, value);
-            if self.clock.active() {
-                output.extend(self.expression_messages(&data, Source::Envelfo, &[])?);
-            }
-            return Ok(output);
-        }
-        match &mut self.engine {
-            Engine::Held(e) => {
-                let events = e.control(at, port, value)?;
-                output.extend(self.note_messages(&events)?);
-            }
-            Engine::History(e) => {
-                let events = e.control(at, tick.max(self.input_tick), port, value)?;
-                output.extend(self.history_messages(&events)?);
-            }
-        }
-        Ok(output)
+            Ok(output)
+        })
     }
 
     pub fn take_events(&mut self) -> PortBatch {
@@ -571,9 +605,11 @@ impl MidiPlayer {
     }
 
     pub fn stop(&mut self, at_us: i64) -> Result<Vec<Vec<u8>>, &'static str> {
-        let tick = self.elapsed(at_us);
-        self.clock.halt(tick);
-        self.pause(tick)
+        self.output_transaction(|player| {
+            let tick = player.elapsed(at_us);
+            player.clock.halt(tick);
+            player.pause(tick)
+        })
     }
 
     pub fn set_tempo(&mut self, at_us: i64, bpm: u32) -> Result<Vec<Vec<u8>>, &'static str> {

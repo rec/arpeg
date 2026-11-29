@@ -11,6 +11,7 @@ use arpeg_core::tuning::TUNING_ERROR;
 use arpeg_core::{Bank, clock::ClockMode, ports::InputPort};
 use middy::transport::{
     Input, InputOptions, Output, OutputConnection, OutputOptions, Packet, TimestampMode,
+    subprocess::SubprocessOptions,
 };
 use std::{
     io::{self, BufRead, Read},
@@ -31,9 +32,11 @@ pub struct PlayOptions {
     pub output_burst_bytes: usize,
 }
 
-pub fn list_ports() -> Result<(), String> {
-    let input = Input::new(InputOptions::default()).map_err(|e| format!("MIDI input: {e}"))?;
-    let output = Output::new(OutputOptions::default()).map_err(|e| format!("MIDI output: {e}"))?;
+pub fn list_ports(worker: SubprocessOptions) -> Result<(), String> {
+    let input = Input::new_subprocess(InputOptions::default(), worker.clone())
+        .map_err(|e| format!("MIDI input: {e}"))?;
+    let output = Output::new_subprocess(OutputOptions::default(), worker)
+        .map_err(|e| format!("MIDI output: {e}"))?;
     println!("Sources:");
     for (index, port) in input
         .ports()
@@ -61,6 +64,7 @@ pub fn play(
     destination_index: usize,
     bpm: u32,
     options: PlayOptions,
+    worker: SubprocessOptions,
 ) -> Result<(), String> {
     let PlayOptions {
         mode,
@@ -85,8 +89,10 @@ pub fn play(
         receive_byte_limit: limits.bytes,
         ..InputOptions::default()
     };
-    let input = Input::new(input_options).map_err(|e| format!("MIDI input: {e}"))?;
-    let output = Output::new(OutputOptions::default()).map_err(|e| format!("MIDI output: {e}"))?;
+    let input = Input::new_subprocess(input_options, worker.clone())
+        .map_err(|e| format!("MIDI input: {e}"))?;
+    let output = Output::new_subprocess(OutputOptions::default(), worker.clone())
+        .map_err(|e| format!("MIDI output: {e}"))?;
     let sources = input.ports().map_err(|e| format!("MIDI sources: {e}"))?;
     let source = sources
         .get(source_index)
@@ -120,7 +126,8 @@ pub fn play(
         })
         .map_err(|e| format!("connect MIDI source: {e}"))?;
     let clock_connection = if separate {
-        let input = Input::new(input_options).map_err(|e| format!("MIDI clock input: {e}"))?;
+        let input = Input::new_subprocess(input_options, worker)
+            .map_err(|e| format!("MIDI clock input: {e}"))?;
         let ports = input
             .ports()
             .map_err(|e| format!("MIDI clock sources: {e}"))?;
@@ -210,9 +217,15 @@ pub fn play(
     let mut result = (|| -> Result<(), String> {
         while !stopped.load(Ordering::SeqCst) {
             for connection in std::iter::once(&input_connection).chain(clock_connection.as_ref()) {
+                if let Some(error) = connection.worker_failure() {
+                    return Err(format!("MIDI input worker: {error}"));
+                }
                 if connection.dropped_packets() != 0 || connection.callback_panicked() {
                     return Err("MIDI transport input lost; play session ended".into());
                 }
+            }
+            if let Some(error) = output.worker_failure() {
+                return Err(format!("MIDI output worker: {error}"));
             }
             for _ in 0..limits.packets {
                 let Some((arrival, data, source)) = receiver.pop()? else {
@@ -435,6 +448,23 @@ impl MidiMessages {
 #[cfg(test)]
 mod tests {
     use super::MidiMessages;
+
+    #[cfg(unix)]
+    #[test]
+    fn subprocess_midi_discovery_times_out_when_the_worker_stalls() {
+        use super::{SubprocessOptions, list_ports};
+        use std::time::{Duration, Instant};
+
+        let started = Instant::now();
+        let error = list_ports(SubprocessOptions {
+            program: "/bin/sleep".into(),
+            args: vec!["10".into()],
+            timeout: Duration::from_millis(100),
+        })
+        .unwrap_err();
+        assert!(error.contains("exceeded"), "{error}");
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
 
     #[test]
     fn decodes_running_status_and_velocity_zero_releases() {

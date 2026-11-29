@@ -71,14 +71,15 @@ class LiveHistoryArpeggiator(BaseModel):
     def accept(self, event: MidiEvent) -> None:
         if self.bank.mode == "phrase" and self.bank.recording is None:
             return
-        if self.input_events >= 1_000_000:
+        if self.bank.mode == "phrase" and self.input_events >= 1_000_000:
             raise ValueError("live capture reached its event limit")
         if event.tick < self.capture_to or (
             event.tick == self.capture_to and self.inclusive
         ):
             raise ValueError("MIDI input arrived after its live output time")
         self.bank.accept(event)
-        self.input_events += 1
+        if self.bank.mode == "phrase":
+            self.input_events += 1
 
     def before(self, at: Fraction, tick: int) -> list[RealizedMidiEvent]:
         return self._process(at, tick, inclusive=False)

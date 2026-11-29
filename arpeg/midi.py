@@ -1,14 +1,17 @@
 """middy MIDI host for the Python reference engines."""
 
-from contextlib import ExitStack
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack, contextmanager
 from fractions import Fraction
-from functools import cached_property, partial
+from functools import cached_property, partial, wraps
 from pathlib import Path
 from queue import Empty
 from sys import exception, exit, stderr, stdin
 from threading import Thread
 from time import perf_counter_ns, sleep
-from typing import Annotated, Literal, Self
+from typing import Annotated, Concatenate, Literal, Self
 
 import tyro
 from middy import codecs, events, midi
@@ -363,6 +366,17 @@ class ScheduledMidi(BaseModel, frozen=True):
     release: bool = False
 
 
+def _transactional_output[**P](
+    assemble: Callable[Concatenate[MidiPlayer, P], list[Message]],
+) -> Callable[Concatenate[MidiPlayer, P], list[Message]]:
+    @wraps(assemble)
+    def call(player: MidiPlayer, /, *args: P.args, **kwargs: P.kwargs) -> list[Message]:
+        with player._output_transaction():
+            return assemble(player, *args, **kwargs)
+
+    return call
+
+
 class MidiPlayer(BaseModel):
     """Convert source microseconds and transport beats into owned MIDI output."""
 
@@ -479,6 +493,7 @@ class MidiPlayer(BaseModel):
             ),
         )
 
+    @_transactional_output
     def accept(
         self,
         at_ns: int,
@@ -617,26 +632,34 @@ class MidiPlayer(BaseModel):
         if not (scheduled.notes or scheduled.history or scheduled.release or samples):
             self.scheduled = None
             return []
+        with self._output_transaction():
+            output = self._realize_batch(scheduled, samples)
+        self.scheduled = None
+        return output
+
+    @contextmanager
+    def _output_transaction(self) -> Iterator[None]:
+        """Retain the last returned MIDI state if assembling the next output fails."""
         ownership = self.output_notes.copy()
         offsets = self.channel_offsets.copy()
-        expression = self.envelfo_expression.copy()
+        expression = self.expression.copy()
+        envelfo_expression = self.envelfo_expression.copy()
         occurrence = self.next_occurrence
         note_count = len(self.notes)
         exhausted = self.notes_exhausted
         suppressed = self.suppressed_note
         try:
-            output = self._realize_batch(scheduled, samples)
-        except (RuntimeError, ValueError):
+            yield
+        except (midi.MidiError, RuntimeError, ValueError):
             self.output_notes = ownership
             self.channel_offsets = offsets
-            self.envelfo_expression = expression
+            self.expression = expression
+            self.envelfo_expression = envelfo_expression
             self.next_occurrence = occurrence
             del self.notes[note_count:]
             self.notes_exhausted = exhausted
             self.suppressed_note = suppressed
             raise
-        self.scheduled = None
-        return output
 
     def _realize_batch(
         self,
@@ -660,6 +683,7 @@ class MidiPlayer(BaseModel):
                 output.extend(self._expression_messages(data, "envelfo", attacked))
         return output
 
+    @_transactional_output
     def clear(self, at_ns: int) -> list[Message]:
         assert self.engine is not None
         output = self.advance(at_ns)
@@ -669,6 +693,7 @@ class MidiPlayer(BaseModel):
             return output + self._note_messages(engine.clear(at))
         return output + self._history_messages(engine.clear(at, tick))
 
+    @_transactional_output
     def stop(self, at_ns: int) -> list[Message]:
         tick = self._elapsed(at_ns)
         self.clock.halt(tick)
@@ -678,6 +703,7 @@ class MidiPlayer(BaseModel):
         self.schedule(at_ns, tempo=bpm)
         return self.realize()
 
+    @_transactional_output
     def capture(self, at_ns: int, command: str) -> list[Message]:
         self._check_ready()
         if (
@@ -715,6 +741,7 @@ class MidiPlayer(BaseModel):
                     self.ordinal += 1
         return output
 
+    @_transactional_output
     def control(
         self, at_ns: int, control: arpeggiator_ports.ArpeggiatorControl
     ) -> list[Message]:

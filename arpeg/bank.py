@@ -50,6 +50,7 @@ class CaptureBank(BaseModel):
     last_selected: BankNote | None = None
     selected_revision: int = -1
     history_floor: int = 0
+    history_compact_at: int = 4096
     pattern_position: int = 0
     choice_count: int = 0
 
@@ -71,16 +72,30 @@ class CaptureBank(BaseModel):
         )
         self.live_snapshot = None
         self.history_floor = 0
+        self.history_compact_at = 4096
 
     def accept(self, event: MidiEvent, note_id: str | None = None) -> None:
         if self.recording is None:
             raise ValueError("record before accepting MIDI")
+        if (
+            self.mode == "history"
+            and len(self.recording.events) >= self.history_compact_at
+        ):
+            self.history_floor = self.recording.compact_history(
+                self.history_size, self.history_floor
+            )
+            retained = len(self.recording.events)
+            self.history_compact_at = min(1_000_000, retained + 4096)
+            if retained >= 1_000_000:
+                raise ValueError("live history window reached its retained event limit")
         self.recording.accept(event, note_id)
 
     def advance(self, through_tick: int) -> None:
         """Make completed history notes eligible after their capture tail."""
         if self.mode == "history" and self.recording is not None:
-            self.live_snapshot = self.recording.snapshot(through_tick)
+            self.live_snapshot = self.recording.snapshot(
+                through_tick, floor=self.history_floor
+            )
 
     def commit(
         self, end_tick: int, update: Literal["replace", "overdub"] | None = None
@@ -132,6 +147,7 @@ class CaptureBank(BaseModel):
             raise ValueError("clear_history requires an active history capture")
         self.takes.clear()
         self.history_floor = len(self.recording.segments)
+        self.live_snapshot = None
         self.published.clear()
         self.last_selected = None
         self.pattern_position = 0
@@ -153,7 +169,7 @@ class CaptureBank(BaseModel):
                     BankNote(
                         capture_id=self.live_snapshot.capture_id, note_id=n.note_id
                     )
-                    for n in self.live_snapshot.notes[self.history_floor :]
+                    for n in self.live_snapshot.notes[-self.history_size :]
                 )
             notes = notes[-self.history_size :]
         if notes != self.published:

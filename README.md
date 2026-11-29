@@ -677,9 +677,10 @@ The standalone `arpeg` executable validates supported profiles, renders
 single-track metrical MIDI files containing note and tempo events, and plays
 classic or recorded-history arpeggios through middy/libremidi on Linux, Windows,
 and macOS.
-The Python `arpeg-python` host also uses middy/libremidi and runs the reference
-engines with the same presets. Its MIDI clients are isolated in worker processes
-by default; `--no-isolated` selects lower-resource in-process operation. Both
+The Rust executable runs middy's native MIDI clients in worker processes with
+a five-second deadline per request. The Python `arpeg-python` host runs the
+reference engines with the same presets and also isolates its MIDI clients
+by default. Python's `--no-isolated` selects in-process operation. Both
 hosts read MIDI channel 1 and output on the configured lane channels (channel 1
 by default). The default clock uses internal BPM; both
 hosts also accept external MIDI Clock and transport. They timestamp
@@ -822,6 +823,10 @@ in one call. Stop can still release output after that error. The file renderer
 accepts at most one million rhythm steps per render.
 
 Enter `clear` to empty a latched or history bank and release its owned output notes.
+Live history keeps its recent playable notes and incomplete gestures. It
+periodically discards unneeded raw events while retaining the controller events
+that those notes still reference. Source-event indices refer to their own
+capture snapshot. Phrase recording keeps its complete source ledger.
 Press Enter or Ctrl-C to exit live playback. The default `retrigger = "on_empty"`
 continues selection through chord edits; `retrigger = "bank_edit"` restarts
 selection at the first note on the next grid step without moving the grid.

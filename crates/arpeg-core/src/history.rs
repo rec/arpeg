@@ -71,7 +71,7 @@ impl HistoryArpeggiator {
         if self.bank.mode == CaptureMode::Phrase && self.bank.recording.is_none() {
             return Ok(());
         }
-        if self.input_events >= 1_000_000 {
+        if self.bank.mode == CaptureMode::Phrase && self.input_events >= 1_000_000 {
             return Err("live capture reached its event limit");
         }
         let at = Tick::from_integer(event.tick);
@@ -81,7 +81,9 @@ impl HistoryArpeggiator {
             return Err("MIDI input arrived after its live output time");
         }
         self.bank.accept(event)?;
-        self.input_events += 1;
+        if self.bank.mode == CaptureMode::Phrase {
+            self.input_events += 1;
+        }
         Ok(())
     }
 

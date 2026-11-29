@@ -111,6 +111,7 @@ pub struct MidiCapture {
     controller_state: BTreeMap<String, EntryState>,
     active: Vec<usize>,
     reported_notes: HashSet<String>,
+    discarded_notes: usize,
     advanced_through: Option<i64>,
 }
 
@@ -141,6 +142,7 @@ impl MidiCapture {
             controller_state,
             active: Vec::new(),
             reported_notes: HashSet::new(),
+            discarded_notes: 0,
             advanced_through: None,
         })
     }
@@ -166,7 +168,7 @@ impl MidiCapture {
             && event.data[2] > 0;
         let note_id = note_id
             .map(str::to_owned)
-            .unwrap_or_else(|| format!("note-{}", self.segments.len()));
+            .unwrap_or_else(|| format!("note-{}", self.discarded_notes + self.segments.len()));
         if is_onset {
             if self.segments.iter().any(|note| note.note_id == note_id) {
                 return Err("duplicate source note ID");
@@ -241,6 +243,10 @@ impl MidiCapture {
             return Err("capture time precedes source events");
         }
         self.advanced_through = Some(through_tick);
+        Ok(self.complete_through(through_tick))
+    }
+
+    fn complete_through(&mut self, through_tick: i64) -> Vec<SourceNote> {
         let mut ready = Vec::new();
         for (index, segment) in self.segments.iter_mut().enumerate() {
             let Some(gate) = segment.gate_end_tick else {
@@ -261,10 +267,18 @@ impl MidiCapture {
                 self.reported_notes.insert(segment.note_id.clone());
             }
         }
-        Ok(ready)
+        ready
     }
 
     pub fn snapshot(&mut self, through_tick: i64) -> Result<CapturedPhrase, &'static str> {
+        self.snapshot_from(through_tick, 0)
+    }
+
+    pub(crate) fn snapshot_from(
+        &mut self,
+        through_tick: i64,
+        floor: usize,
+    ) -> Result<CapturedPhrase, &'static str> {
         self.advance(through_tick)?;
         Ok(CapturedPhrase {
             capture_id: self.capture_id.clone(),
@@ -274,11 +288,100 @@ impl MidiCapture {
             notes: self
                 .segments
                 .iter()
+                .skip(floor)
                 .filter(|segment| self.reported_notes.contains(&segment.note_id))
                 .map(|segment| source_note(segment, &self.capture_id))
                 .collect(),
             prefix_events: self.prefix_events.clone(),
         })
+    }
+
+    pub(crate) fn event_count(&self) -> usize {
+        self.events.len()
+    }
+
+    pub(crate) fn compact_history(&mut self, capacity: usize, floor: usize) -> usize {
+        if let Some(last) = self.events.last() {
+            self.complete_through(last.tick - 1);
+        }
+        let cutoff = self
+            .segments
+            .iter()
+            .enumerate()
+            .skip(floor)
+            .rev()
+            .filter(|(_, n)| self.reported_notes.contains(&n.note_id))
+            .nth(capacity - 1)
+            .map_or(floor, |(index, _)| index);
+        let mut segment_indices = vec![0; self.segments.len()];
+        let mut kept_before_floor = 0;
+        for (index, segment) in std::mem::take(&mut self.segments).into_iter().enumerate() {
+            if index >= cutoff || !self.reported_notes.remove(&segment.note_id) {
+                segment_indices[index] = self.segments.len();
+                self.segments.push(segment);
+                kept_before_floor += usize::from(index < floor);
+            } else {
+                self.discarded_notes += 1;
+            }
+        }
+        for index in &mut self.active {
+            *index = segment_indices[*index];
+        }
+
+        let mut referenced = vec![false; self.events.len()];
+        if let Some(last) = referenced.last_mut() {
+            *last = true; // Preserve the input ordering watermark.
+        }
+        for segment in &self.segments {
+            referenced[segment.onset_event] = true;
+            for index in segment
+                .release_event
+                .iter()
+                .chain(&segment.expression_events)
+                .chain(&segment.following_events)
+            {
+                referenced[*index] = true;
+            }
+        }
+        for state in self
+            .controller_state
+            .values()
+            .chain(self.segments.iter().flat_map(|n| n.entry_state.values()))
+        {
+            if let Some(index) = state.source_event {
+                referenced[index] = true;
+            }
+        }
+        let mut indices = vec![0; self.events.len()];
+        for (index, event) in std::mem::take(&mut self.events).into_iter().enumerate() {
+            if referenced[index] {
+                indices[index] = self.events.len();
+                self.events.push(event);
+            }
+        }
+        self.prefix_events.retain(|&i| referenced[i]);
+        for index in &mut self.prefix_events {
+            *index = indices[*index];
+        }
+        for state in self.controller_state.values_mut().chain(
+            self.segments
+                .iter_mut()
+                .flat_map(|n| n.entry_state.values_mut()),
+        ) {
+            state.source_event = state.source_event.map(|i| indices[i]);
+        }
+        for segment in &mut self.segments {
+            segment.onset_event = indices[segment.onset_event];
+            segment.release_event = segment.release_event.map(|i| indices[i]);
+            for index in segment
+                .expression_events
+                .iter_mut()
+                .chain(&mut segment.following_events)
+            {
+                *index = indices[*index];
+            }
+        }
+        kept_before_floor
     }
 
     pub fn finish(mut self, end_tick: i64) -> Result<CapturedPhrase, &'static str> {

@@ -33,6 +33,7 @@ pub struct CaptureBank {
     live_snapshot: Option<CapturedPhrase>,
     takes: Vec<Take>,
     history_floor: usize,
+    history_compact_at: usize,
     pub pattern_position: usize,
     choice_count: u64,
 }
@@ -91,6 +92,7 @@ impl CaptureBank {
             live_snapshot: None,
             takes: Vec::new(),
             history_floor: 0,
+            history_compact_at: 4096,
             pattern_position: 0,
             choice_count: 0,
         };
@@ -129,14 +131,26 @@ impl CaptureBank {
         )?);
         self.live_snapshot = None;
         self.history_floor = 0;
+        self.history_compact_at = 4096;
         Ok(())
     }
 
     pub fn accept(&mut self, event: MidiEvent) -> Result<(), &'static str> {
-        self.recording
+        let capture = self
+            .recording
             .as_mut()
-            .ok_or("record before accepting MIDI")?
-            .accept(event, None)
+            .ok_or("record before accepting MIDI")?;
+        if let CaptureMode::History(capacity) = self.mode {
+            if capture.event_count() >= self.history_compact_at {
+                self.history_floor = capture.compact_history(capacity, self.history_floor);
+                let retained = capture.event_count();
+                self.history_compact_at = (retained + 4096).min(1_000_000);
+                if retained >= 1_000_000 {
+                    return Err("live history window reached its retained event limit");
+                }
+            }
+        }
+        capture.accept(event, None)
     }
 
     pub fn commit(&mut self, tick: i64, overdub: bool) -> Result<(), &'static str> {
@@ -182,6 +196,7 @@ impl CaptureBank {
             .as_ref()
             .ok_or("clear_history requires an active history capture")?
             .note_count();
+        self.live_snapshot = None;
         self.takes.clear();
         self.published.clear();
         self.last_selected = None;
@@ -193,7 +208,7 @@ impl CaptureBank {
     pub fn advance(&mut self, tick: i64) -> Result<(), &'static str> {
         if matches!(self.mode, CaptureMode::History(_)) {
             if let Some(capture) = &mut self.recording {
-                self.live_snapshot = Some(capture.snapshot(tick)?);
+                self.live_snapshot = Some(capture.snapshot_from(tick, self.history_floor)?);
             }
         }
         Ok(())
@@ -213,17 +228,12 @@ impl CaptureBank {
         }
         if let CaptureMode::History(capacity) = self.mode {
             if let Some(phrase) = &self.live_snapshot {
-                notes.extend(
-                    phrase
-                        .notes
-                        .iter()
-                        .skip(self.history_floor)
-                        .map(|n| BankNote {
-                            capture_id: phrase.capture_id.clone(),
-                            note_id: n.note_id.clone(),
-                            octave_index: 0,
-                        }),
-                );
+                let start = phrase.notes.len().saturating_sub(capacity);
+                notes.extend(phrase.notes.iter().skip(start).map(|n| BankNote {
+                    capture_id: phrase.capture_id.clone(),
+                    note_id: n.note_id.clone(),
+                    octave_index: 0,
+                }));
             }
             if notes.len() > capacity {
                 notes.drain(..notes.len() - capacity);
