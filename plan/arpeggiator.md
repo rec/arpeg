@@ -1,6 +1,6 @@
 # Remaining arpeggiator work
 
-Reviewed 2026-11-22. See the [README](../README.md) for supported features and
+See the [README](../README.md) for supported features and
 playable presets, [performance verification](../doc/performance.md) for recorded
 checks, and the [hardware plan](hardware.md) for the Raspberry Pi appliance.
 
@@ -8,7 +8,7 @@ checks, and the [hardware plan](hardware.md) for the Raspberry Pi appliance.
 
 Measure input-to-audio latency and scheduling jitter in an actual browser with
 an audio device. Record the browser, platform, audio configuration, and test
-load separately from the [WebAssembly and Node results](../doc/performance.md#webassembly-and-javascript-verification-2026-10-27).
+load separately from the [automated checks](../doc/performance.md).
 
 ## Live marked-sample playback
 
@@ -107,7 +107,6 @@ clean-install checks in [doc/performance.md](../doc/performance.md). Existing
 macOS virtual-endpoint results do not qualify physical interfaces or
 Linux/Windows/Pi hardware.
 
-Hosts currently timestamp callback arrival and send due batches immediately.
 Driver timestamps, future output scheduling, pacing, and bounded controller
 coalescing remain possible future work. Add them only against a measured need
 and explicit quality contract. Coalescing must preserve initial/final and
@@ -124,7 +123,3 @@ from event-core timing, and record protocol/profile limits with release evidence
 - **MIDI hosts.** Qualify native middy delivery, transport-loss handling, and
   owned-note cleanup. Switch Python source configuration to a published middy
   wheel once the compatible release is available and check a clean install.
-
-## Additional work beyond the prompt
-
-None.
