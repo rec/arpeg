@@ -93,9 +93,9 @@ distinct identities and a documented pairing/handoff policy.
 Define explicit typed operations and bounds for expression-source mixing,
 such as multiplying breath or adding bend offsets.
 
-Extend the [enveLFO bridge](../doc/envelfo.md) to map Patch outputs into arpeg's
-existing density, gate, and selection ports, and add serialized combined Rust
-host snapshots. Feedback needs an explicit delay and bounded event budget. Preserve
+Add serialized combined Rust host snapshots for the
+[enveLFO bridge](../doc/envelfo.md). Feedback needs an explicit delay and bounded
+event budget. Preserve
 transport observations, random state, pending occurrences, controller state,
 and delivery ownership at a consistent snapshot boundary. Hardware restoration
 requires reconciliation; internal state cannot rewind a synthesizer.

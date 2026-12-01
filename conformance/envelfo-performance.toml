@@ -1,0 +1,45 @@
+# Observe after the first attack, realize it, then submit step controls at time 0.
+# They affect the next step at 125000 us, without changing the first gate.
+profile = '''
+name = "envelfo-performance"
+title = "Step-published Patch controls"
+[body]
+seed = 42
+rhythm = { kind = "grid", step = "1/4 beat" }
+'''
+
+[[cases]]
+gate = 0.5
+density = 1.0
+selection_offset = 1.0
+first = [[144, 60, 100]]
+next = [[128, 60, 0], [144, 67, 80]]
+stop = [[128, 67, 0]]
+
+[[cases]]
+gate = 0.0
+density = 1.0
+selection_offset = -1.0
+first = [[144, 60, 100]]
+next = [[128, 60, 0], [144, 60, 100], [128, 60, 0]]
+stop = []
+
+[[cases]]
+gate = 2.0
+density = 0.0
+selection_offset = 1.0
+first = [[144, 60, 100]]
+next = [[128, 60, 0]]
+stop = []
+
+[[observations]]
+at_us = 0
+value = "0"
+
+[[observations]]
+at_us = 125000
+value = "1/4"
+
+[[observations]]
+at_us = 250000
+value = "1/2"

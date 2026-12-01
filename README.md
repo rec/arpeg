@@ -934,11 +934,13 @@ and carried gaps, matching history playback.
 
 The optional Python `arpeg.envelfo.EnveLFOBridge` and separate Rust
 `arpeg-envelfo` crate connect hits to a standalone Envelope and named Patch
-outputs to expression lanes, without coupling the cores. See
+outputs to expression lanes and next-step gate, density, and selection-offset
+controls, without coupling the cores. See
 [the integration contract and examples](doc/envelfo.md) for host clock ownership,
 continuation, and scheduling phases. Both players expose `schedule` and `realize`:
 schedule the boundary, deliver hits to enveLFO, observe once, then realize MIDI
-with the fresh expression before note-on. Ordinary `advance` uses the same path
+with the fresh expression before note-on. Submit returned step controls after
+realization so they publish at the next step. Ordinary `advance` uses the same path
 without new samples. Python snapshots also preserve an unrealized batch.
 
 ### Envelfo control ports

@@ -172,6 +172,7 @@ fn invalid_expression_does_not_commit_an_observation() {
         state,
         "attack".into(),
         vec![(InputPort::Breath, "breath".into())],
+        vec![],
     )
     .unwrap();
     let saved = bridge.clone();
@@ -211,6 +212,7 @@ fn host_tempo_maps_each_child_without_a_second_clock() {
             (InputPort::Breath, "breath".into()),
             (InputPort::Pressure, "accent".into()),
         ],
+        vec![],
     )
     .unwrap();
     bridge.receive(Time::ZERO, &hit(0), &HostClock).unwrap();
@@ -223,6 +225,191 @@ fn host_tempo_maps_each_child_without_a_second_clock() {
         .unwrap();
     assert_eq!(result.values["breath"], 0.125);
     assert_eq!(result.values["accent"], 0.5);
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn performance_controls_publish_on_the_next_step() {
+    let trace: toml::Value = toml::from_str(include_str!(
+        "../../../conformance/envelfo-performance.toml"
+    ))
+    .unwrap();
+    for case in trace["cases"].as_array().unwrap() {
+        let mut player = MidiPlayer::new(
+            parse_profile(trace["profile"].as_str().unwrap(), None).unwrap(),
+            ClockMode::Internal,
+            120,
+            500_000,
+        )
+        .unwrap();
+        for (key, velocity) in [(60, 100), (64, 90), (67, 80)] {
+            player
+                .accept(0, &[144, key, velocity], InputSource::Both)
+                .unwrap();
+        }
+        let mut bridge = performance_bridge(&[
+            (InputPort::Gate, case["gate"].as_float().unwrap()),
+            (InputPort::Density, case["density"].as_float().unwrap()),
+            (
+                InputPort::SelectionOffset,
+                case["selection_offset"].as_float().unwrap(),
+            ),
+        ]);
+        player.schedule(0, None).unwrap();
+        let observation = bridge
+            .observe(Time::ZERO, Time::new(1, 8).unwrap(), &Seconds)
+            .unwrap();
+        let first = player.realize(&observation.controls).unwrap();
+        for (port, value) in &observation.step_controls {
+            assert!(player.control(0, *port, *value).unwrap().is_empty());
+        }
+        bridge = bridge.clone();
+        assert_eq!(
+            bridge
+                .observe(Time::new(1, 8).unwrap(), Time::new(1, 4).unwrap(), &Seconds)
+                .unwrap()
+                .step_controls,
+            observation.step_controls,
+        );
+        let next = player.advance(125_000).unwrap();
+        let stop = player.stop(187_500).unwrap();
+        for (name, output) in [("first", first), ("next", next), ("stop", stop)] {
+            let expected: Vec<Vec<u8>> = case[name]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|a| {
+                    a.as_array()
+                        .unwrap()
+                        .iter()
+                        .map(|v| v.as_integer().unwrap().try_into().unwrap())
+                        .collect()
+                })
+                .collect();
+            assert_eq!(output, expected, "{case}: {name}");
+        }
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn invalid_performance_sample_preserves_observation() {
+    for (port, value) in [
+        (InputPort::Gate, -0.5),
+        (InputPort::Density, 1.5),
+        (InputPort::SelectionOffset, 0.5),
+        (InputPort::SelectionOffset, -(i64::MIN as f64)),
+    ] {
+        let mut bridge = performance_bridge(&[(port, value)]);
+        let saved = bridge.clone();
+        assert!(
+            bridge
+                .observe(Time::new(1, 8).unwrap(), Time::new(1, 4).unwrap(), &Seconds)
+                .is_err()
+        );
+        assert_eq!(bridge, saved);
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn performance_mappings_require_unique_supported_ports_and_named_outputs() {
+    for performance in [
+        vec![(InputPort::Gate, "missing".into())],
+        vec![(InputPort::Transposition, "breath".into())],
+        vec![
+            (InputPort::Gate, "breath".into()),
+            (InputPort::Gate, "accent".into()),
+        ],
+    ] {
+        let definition = definition(false);
+        let state = definition
+            .initial(Time::ZERO, "patch", 0, None, &Seconds)
+            .unwrap();
+        assert!(
+            EnveLFOBridge::new(definition, state, "attack".into(), vec![], performance).is_err()
+        );
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn performance_samples_follow_the_patch_clock() {
+    let trace: toml::Value = toml::from_str(include_str!(
+        "../../../conformance/envelfo-performance.toml"
+    ))
+    .unwrap();
+    let definition = definition(false);
+    let state = definition
+        .initial(Time::ZERO, "patch", 0, None, &Seconds)
+        .unwrap();
+    let mut bridge = EnveLFOBridge::new(
+        definition,
+        state,
+        "attack".into(),
+        vec![],
+        vec![
+            (InputPort::Gate, "breath".into()),
+            (InputPort::Density, "breath".into()),
+        ],
+    )
+    .unwrap();
+    for action in trace["observations"].as_array().unwrap() {
+        let at = Time::new(action["at_us"].as_integer().unwrap(), 1_000_000).unwrap();
+        let observation = bridge
+            .observe(
+                at,
+                at.checked_add(Time::new(1, 1000).unwrap()).unwrap(),
+                &Seconds,
+            )
+            .unwrap();
+        let expected = action["value"]
+            .as_str()
+            .unwrap()
+            .parse::<arpeg_core::Beat>()
+            .unwrap();
+        for (_, value) in observation.step_controls {
+            assert_eq!(value, expected);
+        }
+    }
+}
+
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+fn selection_mapping_preserves_large_whole_ranks() {
+    for value in [i64::MIN as f64, -(i64::MIN as f64) - 1024.0] {
+        let mut bridge = performance_bridge(&[(InputPort::SelectionOffset, value)]);
+        let observation = bridge.observe(Time::ZERO, Time::ONE, &Seconds).unwrap();
+        assert_eq!(
+            observation.step_controls[0].1,
+            arpeg_core::Beat::from_integer(value as i64)
+        );
+    }
+}
+
+fn performance_bridge(values: &[(InputPort, f64)]) -> EnveLFOBridge {
+    let mut definition = definition(false);
+    let mut performance = vec![];
+    for (index, (port, value)) in values.iter().enumerate() {
+        let name = format!("control{index}");
+        definition.children.push(Child {
+            name: name.clone(),
+            node: Node::Signal(Operator::Affine {
+                input: "wave".into(),
+                scale: 0.0,
+                offset: *value,
+            }),
+        });
+        definition.outputs.push(Output {
+            name: name.clone(),
+            source: name.clone(),
+        });
+        performance.push((*port, name));
+    }
+    let state = definition
+        .initial(Time::ZERO, "patch", 0, None, &Seconds)
+        .unwrap();
+    EnveLFOBridge::new(definition, state, "attack".into(), vec![], performance).unwrap()
 }
 
 fn hit(index: i64) -> PortEvent {
@@ -248,6 +435,7 @@ fn bridge(retained: bool) -> EnveLFOBridge {
             (InputPort::Breath, "breath".into()),
             (InputPort::Pressure, "accent".into()),
         ],
+        vec![],
     )
     .unwrap()
 }

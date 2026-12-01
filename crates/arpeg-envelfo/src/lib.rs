@@ -22,6 +22,7 @@ use engelfo::{
 pub struct ExpressionObservation {
     pub values: BTreeMap<String, f64>,
     pub controls: Vec<(InputPort, Beat)>,
+    pub step_controls: Vec<(InputPort, Beat)>,
     pub events: Vec<OutputEvent>,
 }
 
@@ -31,6 +32,7 @@ pub struct EnveLFOBridge {
     pub state: PatchState,
     hit_target: String,
     expression: Vec<(InputPort, String)>,
+    performance: Vec<(InputPort, String)>,
 }
 
 impl EnveLFOBridge {
@@ -39,6 +41,7 @@ impl EnveLFOBridge {
         state: PatchState,
         hit_target: String,
         expression: Vec<(InputPort, String)>,
+        performance: Vec<(InputPort, String)>,
     ) -> Result<Self, Error> {
         if !definition
             .children
@@ -61,11 +64,24 @@ impl EnveLFOBridge {
                 ));
             }
         }
+        for (i, (port, name)) in performance.iter().enumerate() {
+            if !matches!(
+                port,
+                InputPort::Gate | InputPort::Density | InputPort::SelectionOffset
+            ) || performance[..i].iter().any(|(p, _)| p == port)
+                || !definition.outputs.iter().any(|o| o.name == *name)
+            {
+                return Err(Error::InvalidDefinition(
+                    "performance mappings require unique gate, density, or selection offset ports and named Patch outputs",
+                ));
+            }
+        }
         Ok(Self {
             definition,
             state,
             hit_target,
             expression,
+            performance,
         })
     }
 
@@ -95,7 +111,8 @@ impl EnveLFOBridge {
         )
     }
 
-    /// Observe after all same-time hits. Invalid expression leaves state intact.
+    /// Observe after same-time hits. Invalid samples leave state intact.
+    /// Realize expression first, then submit step controls through the player.
     pub fn observe(
         &mut self,
         at: Time,
@@ -118,10 +135,36 @@ impl EnveLFOBridge {
             let value = Beat::approximate_float(value).ok_or(Error::Overflow)?;
             controls.push((*port, value));
         }
+        let mut step_controls = Vec::with_capacity(self.performance.len());
+        for (port, name) in &self.performance {
+            let value = result.values[name];
+            let valid = value.is_finite()
+                && match port {
+                    InputPort::Gate => value >= 0.0,
+                    InputPort::Density => (0.0..=1.0).contains(&value),
+                    InputPort::SelectionOffset => {
+                        let limit = -(i64::MIN as f64);
+                        value.fract() == 0.0 && (-limit..limit).contains(&value)
+                    }
+                    _ => unreachable!("performance ports were validated at construction"),
+                };
+            if !valid {
+                return Err(Error::InvalidDefinition(
+                    "performance sample is outside its port range",
+                ));
+            }
+            let value = if *port == InputPort::SelectionOffset {
+                Beat::from_integer(value as i64)
+            } else {
+                Beat::approximate_float(value).ok_or(Error::Overflow)?
+            };
+            step_controls.push((*port, value));
+        }
         self.state = state;
         Ok(ExpressionObservation {
             values: result.values,
             controls,
+            step_controls,
             events: result.events,
         })
     }

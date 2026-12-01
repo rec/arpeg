@@ -6,13 +6,14 @@ Python hosts using `MidiPlayer` also need `--extra midi`. Rust hosts use
 devices through the bridge.
 
 The bridge sends arpeg `hit` events to a Patch-owned Envelope's `start` command
-and maps named Patch outputs to breath, bend, or pressure. It does not route
+and maps named Patch outputs to expression or step controls. It does not route
 note-end to Envelope release. Filter `event.channel` before `receive` to trigger
 from one arp lane; returned controls broadcast to all owning arp lanes.
 Configure ownership explicitly in the player's profile:
 
 ```toml
 expression = { lanes = { breath = "envelfo", pressure = "envelfo" } }
+seed = 42
 ```
 
 Input controllers still enter capture; generated expression does not overwrite
@@ -35,6 +36,18 @@ At each scheduled boundary:
    for Threshold edges.
 4. Pass its controls to `realize` and deliver returned MIDI in order. Releases
    precede entry controllers and attacks. Drain again for note lifecycle events.
+5. Submit `step_controls` through `player.control` at that same host time after
+   realization. They publish at the next step; the current attack, gate, and
+   queued strum/repeat pitches retain their realized settings. Deliver any
+   returned MIDI in order.
+
+The optional `performance` mapping accepts `gate`, `density`, and
+`selection_offset`. Gate is a nonnegative step multiplier, density is 0–1,
+and selection offset is a whole signed 64-bit rank. Invalid samples leave the
+bridge observation uncommitted. No clipping, scaling, or rounding is implicit;
+prepare signals with Patch Affine/Quantize operators when needed. Fractional
+density requires an explicit player seed. Step controls retain the player's
+existing pause/resume and Start/seek cancellation rules.
 
 Between scheduling and realization, do not call `control` or mutate the player.
 `stop` can cancel unsent attacks and release realized notes; it cannot undo
@@ -78,6 +91,7 @@ bridge = EnveLFOBridge(
     state=patch.initial_patch(definition, Fraction(0)),
     hit_target="attack",
     expression={"breath": "breath", "pressure": "accent"},
+    performance={"gate": "breath", "density": "breath"},
 )
 ```
 
@@ -95,6 +109,8 @@ for event in batch.events:
 observation = bridge.observe(at, next_delivery=next_delivery)
 events.extend(observation.events)
 messages = player.realize(observation.controls)
+for sample in observation.step_controls:
+    messages.extend(player.control(at_ns, sample))
 ```
 
 Returned observations contain named floating-point values, rational controls,
@@ -106,6 +122,9 @@ approximation. Normalized-range checks and MIDI quantization still apply.
 
 See the [Rust composition tests](../crates/arpeg-envelfo/tests/composition.rs)
 for complete construction and the same schedule/receive/observe/realize sequence.
+The final `EnveLFOBridge::new` argument maps performance ports to named outputs;
+pass an empty vector for expression-only use. After realization, submit each
+`step_controls` pair through `player.control(at_us, port, value)`.
 They share the [composition trace](../conformance/envelfo-composition.toml)
 with [Python](../test/test_envelfo.py).
 
@@ -116,5 +135,4 @@ schedule a restored pending batch again. Rust continuation uses `Clone`, with
 no serialized combined snapshot or cross-language interchange. Restoring
 internal state cannot rewind an instrument.
 
-Feedback, density/gate/selection mappings, and expression-source mixing remain
-outside this bridge.
+Feedback and expression-source mixing remain outside this bridge.
