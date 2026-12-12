@@ -1,7 +1,8 @@
 """Deterministic held-note arpeggiation on an exact local beat grid."""
 
+from bisect import bisect_right, insort
 from fractions import Fraction
-from itertools import count, groupby
+from itertools import groupby
 
 from ufor.arpeggiator import (
     ArpeggiatorScore,
@@ -17,7 +18,7 @@ from ufor.arpeggiator_capture import CapturedPhrase, Occurrence, SourceNote
 from ufor.base import Identifier
 from ufor.control import Clock, TempoMap
 
-from .rhythm import allows_step, grid_duration, grid_onset
+from .rhythm import allows_step, grid_duration, grid_onset, rhythm_position
 
 
 def render_held(
@@ -95,54 +96,55 @@ def render_held(
     if any(n.key is None for n, _, _ in note_times):
         raise ValueError("held pitch selection requires keyed notes")
 
+    steps, _ = rhythm_position(body.rhythm, through)
+    if steps > 1_000_000:
+        raise ValueError("file rendering exceeds one million rhythm steps")
+    changes = _bank_changes(note_times, body.bank)
+    empty: list[Fraction] = []
+    size = 0
+    for boundary, edits in changes:
+        size += sum(1 if a else -1 for a, _ in edits)
+        if not size:
+            empty.append(boundary)
+
     occurrences: list[Occurrence] = []
-    previous_bank: set[str] = set()
+    active: list[tuple[Fraction, str]] = []
     previous_key: tuple[Fraction, str] | None = None
-    revision = 0
-    for index in count():
-        at = grid_onset(step, body.rhythm.swing, index, body.rhythm.groove)
-        if at >= through:
+    revision = cursor = 0
+    for index in range(steps):
+        if not active and cursor == len(changes):
             break
-        active = _bank_at(note_times, body.bank, at)
-        bank = {n.note_id for n in active}
-        if bank != previous_bank:
+        at = grid_onset(step, body.rhythm.swing, index, body.rhythm.groove)
+        changed = False
+        while cursor < len(changes) and changes[cursor][0] <= at:
+            for add, note in changes[cursor][1]:
+                key = _selection_key(note, selection)
+                if add:
+                    insort(active, key)
+                else:
+                    active.remove(key)
+            cursor += 1
+            changed = True
+        if changed:
             revision += 1
-            previous_bank = bank
         if not active:
             previous_key = None
             continue
         if not allows_step(body.rhythm, index):
             continue
-        ordered = sorted(active, key=lambda n: _selection_key(n, selection))
-        note = next(
-            (
-                n
-                for n in ordered
-                if previous_key is None or _selection_key(n, selection) > previous_key
-            ),
-            ordered[0],
-        )
-        previous_key = _selection_key(note, selection)
+        rank = bisect_right(active, previous_key) if previous_key is not None else 0
+        previous_key = active[rank % len(active)]
         gate_end = (
             at
             + grid_duration(step, body.rhythm.swing, index, body.rhythm.groove)
             * body.gate
         )
-        for boundary in sorted(
-            {
-                t
-                for _, start, end in note_times
-                for t in (start, end)
-                if at < t < gate_end
-            }
-        ):
-            if not _bank_at(note_times, body.bank, boundary):
-                gate_end = boundary
-                break
+        if (i := bisect_right(empty, at)) < len(empty):
+            gate_end = min(gate_end, empty[i])
         occurrences.append(
             Occurrence(
                 source_capture=phrase.capture_id,
-                source_note=note.note_id,
+                source_note=previous_key[1],
                 bank_revision=revision,
                 decision=len(occurrences),
                 destination=destination,
@@ -168,29 +170,36 @@ def _selection_key(
     return (-pitch if isinstance(selection, Descending) else pitch), note.note_id
 
 
-def _bank_at(
+def _bank_changes(
     note_times: list[tuple[SourceNote, Fraction, Fraction]],
     bank: HeldBank | LatchedBank,
-    at: Fraction,
-) -> list[SourceNote]:
+) -> list[tuple[Fraction, list[tuple[bool, SourceNote]]]]:
+    changes: dict[Fraction, list[tuple[bool, SourceNote]]] = {}
     if isinstance(bank, HeldBank):
-        return [n for n, start, end in note_times if start <= at < end]
-    active: list[SourceNote] = []
-    entries = sorted(
-        ((start, n) for n, start, _ in note_times if start <= at), key=lambda p: p[0]
-    )
-    for _, group in groupby(entries, key=lambda p: p[0]):
-        notes = [n for _, n in group]
-        if bank.update == "replace":
-            active = notes
-        elif bank.update == "add":
-            active.extend(notes)
-        else:
-            for key, same_pitch in groupby(
-                sorted(notes, key=lambda n: n.key), key=lambda n: n.key
-            ):
-                if any(n.key == key for n in active):
-                    active = [n for n in active if n.key != key]
-                else:
-                    active.extend(same_pitch)
-    return active
+        for note, start, end in note_times:
+            if start < end:
+                changes.setdefault(start, []).append((True, note))
+                changes.setdefault(end, []).append((False, note))
+        return sorted(changes.items())
+
+    latched: dict[int, list[SourceNote]] = {}
+    held_until = Fraction(0)
+    note_times.sort(key=lambda t: t[1])
+    for start, group in groupby(note_times, key=lambda t: t[1]):
+        edits = changes[start] = []
+        if bank.update == "replace" and start >= held_until:
+            edits.extend((False, n) for g in latched.values() for n in g)
+            latched.clear()
+        toggled_off: set[int] = set()
+        seen: set[int] = set()
+        for note, _, end in group:
+            assert note.key is not None
+            held_until = max(held_until, end)
+            if bank.update == "toggle" and note.key not in seen and note.key in latched:
+                edits.extend((False, n) for n in latched.pop(note.key))
+                toggled_off.add(note.key)
+            seen.add(note.key)
+            if note.key not in toggled_off:
+                latched.setdefault(note.key, []).append(note)
+                edits.append((True, note))
+    return list(changes.items())

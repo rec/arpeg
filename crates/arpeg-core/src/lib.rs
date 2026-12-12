@@ -1,5 +1,8 @@
 //! Exact event decisions without MIDI ports, audio, or Python.
 
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Bound::{Excluded, Unbounded};
+
 use num_rational::Ratio;
 
 pub mod bank;
@@ -183,23 +186,44 @@ pub fn render_held<'a>(
         return Err("file rendering exceeds one million rhythm steps");
     }
     let mut occurrences = Vec::new();
-    let mut previous_bank = Vec::new();
-    let mut previous_key: Option<(Beat, &str)> = None;
+    let changes = bank_changes(notes, bank_mode);
+    let mut empty = Vec::new();
+    let mut size = 0i64;
+    for (boundary, edits) in &changes {
+        for (add, _) in edits {
+            size += if *add { 1 } else { -1 };
+        }
+        if size == 0 {
+            empty.push(*boundary);
+        }
+    }
+    let mut changes = changes.into_iter().peekable();
+    let mut active = BTreeSet::new();
+    let mut previous_key = None;
     let mut revision = 0;
     let mut at = Beat::from_integer(0);
     let mut index = 0;
     let patterns = rhythm::StepPatterns::default();
     while at < through {
+        let mut changed = false;
+        while let Some((_, edits)) = changes.next_if(|(time, _)| *time <= at) {
+            for (add, note) in edits {
+                let key = selection_key(&note, &selection);
+                if add {
+                    active.insert(key);
+                } else {
+                    active.remove(&key);
+                }
+            }
+            changed = true;
+        }
+        revision += usize::from(changed);
+        if active.is_empty() && changes.peek().is_none() {
+            break;
+        }
         let decision = rhythm.decide_step(index, gate, &patterns);
         let step = decision.duration;
         index += 1;
-        let mut active = bank_at(notes, bank_mode, at);
-        let mut bank: Vec<_> = active.iter().map(|note| note.id).collect();
-        bank.sort_unstable();
-        if bank != previous_bank {
-            revision += 1;
-            previous_bank = bank;
-        }
         if active.is_empty() {
             previous_key = None;
             at += step;
@@ -209,30 +233,18 @@ pub fn render_held<'a>(
             at += step;
             continue;
         }
-        active.sort_unstable_by_key(|note| selection_key(note, &selection));
-        let note = active
-            .iter()
-            .find(|note| previous_key.is_none_or(|key| selection_key(note, &selection) > key))
-            .unwrap_or(&active[0]);
-        previous_key = Some(selection_key(note, &selection));
-
+        let selected = previous_key
+            .and_then(|key| active.range((Excluded(key), Unbounded)).next())
+            .or_else(|| active.first())
+            .expect("nonempty bank");
+        previous_key = Some(*selected);
         let mut gate_end = at + decision.gate;
-        let mut boundaries: Vec<_> = notes
-            .iter()
-            .flat_map(|note| [note.onset, note.release])
-            .filter(|time| at < *time && *time < gate_end)
-            .collect();
-        boundaries.sort_unstable();
-        boundaries.dedup();
-        for boundary in boundaries {
-            if bank_at(notes, bank_mode, boundary).is_empty() {
-                gate_end = boundary;
-                break;
-            }
+        if let Some(end) = empty.get(empty.partition_point(|t| *t <= at)) {
+            gate_end = gate_end.min(*end);
         }
         let decision = occurrences.len();
         occurrences.push(Occurrence {
-            source_id: note.id,
+            source_id: selected.1,
             trigger_id: format!("arp-{decision}"),
             bank_revision: revision,
             decision,
@@ -263,42 +275,46 @@ fn selection_key<'a>(note: &HeldNote<'a>, selection: &Selection) -> (Beat, &'a s
     (position, note.id)
 }
 
-fn bank_at<'a>(notes: &'a [HeldNote<'a>], mode: Bank, at: Beat) -> Vec<&'a HeldNote<'a>> {
+fn bank_changes<'a>(
+    notes: &[HeldNote<'a>],
+    mode: Bank,
+) -> BTreeMap<Beat, Vec<(bool, HeldNote<'a>)>> {
+    let mut changes = BTreeMap::<_, Vec<_>>::new();
     if mode == Bank::Held {
-        return notes
-            .iter()
-            .filter(|note| note.onset <= at && at < note.release)
-            .collect();
-    }
-    let mut entries: Vec<_> = notes.iter().filter(|note| note.onset <= at).collect();
-    entries.sort_unstable_by_key(|note| (note.onset, note.id));
-    let mut active: Vec<&HeldNote> = Vec::new();
-    let mut index = 0;
-    while index < entries.len() {
-        let start = entries[index].onset;
-        let end = entries[index..]
-            .iter()
-            .position(|note| note.onset != start)
-            .map_or(entries.len(), |offset| index + offset);
-        let group = &entries[index..end];
-        match mode {
-            Bank::Held => unreachable!(),
-            Bank::LatchedReplace => active = group.to_vec(),
-            Bank::LatchedAdd => active.extend_from_slice(group),
-            Bank::LatchedToggle => {
-                let mut pitches: Vec<_> = group.iter().map(|note| note.key).collect();
-                pitches.sort_unstable();
-                pitches.dedup();
-                for pitch in pitches {
-                    if active.iter().any(|note| note.key == pitch) {
-                        active.retain(|note| note.key != pitch);
-                    } else {
-                        active.extend(group.iter().copied().filter(|note| note.key == pitch));
-                    }
-                }
+        for &note in notes {
+            if note.onset < note.release {
+                changes.entry(note.onset).or_default().push((true, note));
+                changes.entry(note.release).or_default().push((false, note));
             }
         }
-        index = end;
+        return changes;
     }
-    active
+
+    let mut ordered = notes.to_vec();
+    ordered.sort_by_key(|n| (n.onset, n.key));
+    let mut latched = BTreeMap::<i32, Vec<HeldNote>>::new();
+    let mut held_until = Beat::from_integer(0);
+    for group in ordered.chunk_by(|a, b| a.onset == b.onset) {
+        let start = group[0].onset;
+        let edits = changes.entry(start).or_default();
+        if mode == Bank::LatchedReplace && start >= held_until {
+            edits.extend(latched.values().flatten().map(|n| (false, *n)));
+            latched.clear();
+        }
+        for pitch in group.chunk_by(|a, b| a.key == b.key) {
+            let key = pitch[0].key;
+            if mode == Bank::LatchedToggle {
+                if let Some(previous) = latched.remove(&key) {
+                    edits.extend(previous.into_iter().map(|n| (false, n)));
+                    continue;
+                }
+            }
+            for &note in pitch {
+                held_until = held_until.max(note.release);
+                latched.entry(key).or_default().push(note);
+                edits.push((true, note));
+            }
+        }
+    }
+    changes
 }

@@ -141,8 +141,9 @@ def test_last_release_truncates_owned_output_gate() -> None:
     assert occurrences[0].gate_end == Fraction(1, 8)
 
 
-def test_latch_toggle_by_pitch_matches_shared_trace() -> None:
-    case = json.loads(Path("conformance/latched-toggle.json").read_text())
+@pytest.mark.parametrize("update", ["toggle", "replace"])
+def test_latch_matches_shared_trace(update: str) -> None:
+    case = json.loads(Path(f"conformance/latched-{update}.json").read_text())
     occurrences = render_held(
         ArpeggiatorScore.model_validate(case["profile"]),
         CapturedPhrase.model_validate(case["phrase"]),
@@ -156,7 +157,7 @@ def test_latch_toggle_by_pitch_matches_shared_trace() -> None:
 
 
 @pytest.mark.parametrize(
-    ("update", "expected"), [("replace", ["e", "e"]), ("add", ["e", "c"])]
+    ("update", "expected"), [("replace", ["e", "c"]), ("add", ["e", "c"])]
 )
 def test_latch_survives_source_releases(update: str, expected: list[str]) -> None:
     case = json.loads(Path("conformance/played-order.json").read_text())
@@ -203,3 +204,16 @@ def test_finite_euclidean_rendering_preserves_the_final_gate() -> None:
     )
     assert [o.onset for o in occurrences] == [Fraction(0), Fraction(1, 4)]
     assert occurrences[-1].gate_end == Fraction(3, 4)
+
+
+def test_silent_render_rejects_excessive_horizon() -> None:
+    case = json.loads(Path("conformance/held-chord.json").read_text())
+    case["phrase"]["notes"] = []
+    with pytest.raises(ValueError, match="one million"):
+        render_held(
+            ArpeggiatorScore.model_validate(case["profile"]),
+            CapturedPhrase.model_validate(case["phrase"]),
+            TempoMap.model_validate(case["tempo"]),
+            Fraction(250_001),
+            "synth",
+        )

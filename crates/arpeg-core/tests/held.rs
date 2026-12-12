@@ -83,6 +83,11 @@ fn held_chord_matches_shared_exact_trace() {
             "expected_reverse",
         ),
         (
+            include_str!("../../../conformance/latched-replace.json"),
+            Selection::Played,
+            "expected",
+        ),
+        (
             include_str!("../../../conformance/latched-toggle.json"),
             Selection::Ascending,
             "expected",
@@ -160,7 +165,7 @@ fn held_chord_matches_shared_exact_trace() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn latch_replace_and_add_keep_their_distinct_banks() {
+fn overlapping_notes_stay_latched_after_release() {
     let notes = [
         HeldNote {
             id: "c",
@@ -182,7 +187,7 @@ fn latch_replace_and_add_keep_their_distinct_banks() {
         },
     ];
     for (bank, expected) in [
-        (Bank::LatchedReplace, ["e", "e"]),
+        (Bank::LatchedReplace, ["e", "c"]),
         (Bank::LatchedAdd, ["e", "c"]),
     ] {
         let occurrences = render_held(

@@ -624,3 +624,47 @@ fn single_note_input(end_delay: u32) -> Vec<u8> {
     input.write_std(&mut bytes).expect("input MIDI file");
     bytes
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn played_order_preserves_track_order_across_double_digit_note_ids() {
+    let profile = include_str!("../../../conformance/up.toml").replace("ascending", "played");
+    let mut track = Vec::new();
+    for velocity in [100, 0] {
+        for key in 60..72 {
+            track.push(TrackEvent {
+                delta: u28::from(if velocity == 0 && key == 60 { 12 } else { 0 }),
+                kind: TrackEventKind::Midi {
+                    channel: 0.into(),
+                    message: MidiMessage::NoteOn {
+                        key: key.into(),
+                        vel: velocity.into(),
+                    },
+                },
+            });
+        }
+    }
+    track.push(TrackEvent {
+        delta: 0.into(),
+        kind: TrackEventKind::Meta(MetaMessage::EndOfTrack),
+    });
+    let mut bytes = Vec::new();
+    Smf {
+        header: Header::new(Format::SingleTrack, Timing::Metrical(4.into())),
+        tracks: vec![track],
+    }
+    .write_std(&mut bytes)
+    .unwrap();
+    let output = render_file(&profile, &bytes, None).unwrap();
+    let notes: Vec<_> = Smf::parse(&output).unwrap().tracks[0]
+        .iter()
+        .filter_map(|event| match event.kind {
+            TrackEventKind::Midi {
+                message: MidiMessage::NoteOn { key, vel },
+                ..
+            } if vel.as_int() > 0 => Some(key.as_int()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(notes, (60..72).collect::<Vec<_>>());
+}

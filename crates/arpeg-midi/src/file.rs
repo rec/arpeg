@@ -96,7 +96,7 @@ pub fn render_file(profile: &str, input: &[u8], path: Option<&Path>) -> Result<V
             } if vel.as_int() != 0 => {
                 let index = notes.len();
                 notes.push(InputNote {
-                    id: format!("n{index}"),
+                    id: format!("n{index:020}"),
                     key,
                     channel,
                     velocity: vel,
@@ -162,12 +162,10 @@ pub fn render_file(profile: &str, input: &[u8], path: Option<&Path>) -> Result<V
             kind: TrackEventKind::Meta(MetaMessage::Tempo(value)),
         })
         .collect();
+    let sources: HashMap<_, _> = notes.iter().map(|note| (note.id.as_str(), note)).collect();
     let mut owned_end = HashMap::new();
     for occurrence in &occurrences {
-        let note = notes
-            .iter()
-            .find(|note| note.id == occurrence.source_id)
-            .expect("source note");
+        let note = sources[occurrence.source_id];
         let key = (note.channel.as_int(), note.key.as_int());
         if owned_end
             .get(&key)

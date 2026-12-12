@@ -1,0 +1,32 @@
+{
+  "profile": {
+    "kind": "arpeggiator",
+    "name": "overlap",
+    "title": "Overlapping chord then replacement",
+    "body": {
+      "bank": {"kind": "latched", "update": "replace"},
+      "selection": {"kind": "played"},
+      "rhythm": {"kind": "grid", "step": "1/4 beat"}
+    }
+  },
+  "phrase": {
+    "capture_id": "overlap",
+    "timebase": {"name": "ticks", "rate": {"numerator": 480}},
+    "end_tick": 360,
+    "notes": [
+      {"capture_id": "overlap", "note_id": "c", "onset_tick": 0, "gate_end_tick": 120, "cell_end_tick": 120, "key": 60},
+      {"capture_id": "overlap", "note_id": "e", "onset_tick": 60, "gate_end_tick": 180, "cell_end_tick": 180, "key": 64},
+      {"capture_id": "overlap", "note_id": "g", "onset_tick": 240, "gate_end_tick": 300, "cell_end_tick": 300, "key": 67}
+    ]
+  },
+  "tempo": {"points": [{"at_seconds": "0", "beat": "0", "bpm": "120"}]},
+  "through": "3/2",
+  "expected": [
+    ["c", "0", "1/5"],
+    ["e", "1/4", "9/20"],
+    ["c", "1/2", "7/10"],
+    ["e", "3/4", "19/20"],
+    ["g", "1", "6/5"],
+    ["g", "5/4", "29/20"]
+  ]
+}
