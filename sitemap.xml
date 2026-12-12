@@ -4,7 +4,13 @@
         <loc>https://rec.github.io/arpeg/</loc>
       </url>
       <url>
+        <loc>https://rec.github.io/arpeg/chords/</loc>
+      </url>
+      <url>
         <loc>https://rec.github.io/arpeg/envelfo/</loc>
+      </url>
+      <url>
+        <loc>https://rec.github.io/arpeg/marked-samples/</loc>
       </url>
       <url>
         <loc>https://rec.github.io/arpeg/performance/</loc>
@@ -20,6 +26,9 @@
       </url>
       <url>
         <loc>https://rec.github.io/arpeg/reference/arpeg/chance/</loc>
+      </url>
+      <url>
+        <loc>https://rec.github.io/arpeg/reference/arpeg/cli/</loc>
       </url>
       <url>
         <loc>https://rec.github.io/arpeg/reference/arpeg/clock/</loc>
@@ -77,5 +86,8 @@
       </url>
       <url>
         <loc>https://rec.github.io/arpeg/reference/arpeg/tuning/</loc>
+      </url>
+      <url>
+        <loc>https://rec.github.io/arpeg/tokens/</loc>
       </url>
 </urlset>
