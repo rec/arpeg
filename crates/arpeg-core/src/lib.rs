@@ -203,12 +203,12 @@ pub fn render_held<'a>(
     let changes = bank_changes(notes, bank_mode);
     let mut empty = Vec::new();
     let mut size = 0i64;
-    for (boundary, edits) in &changes {
-        for (add, _) in edits {
+    for group in changes.chunk_by(|a, b| a.0 == b.0) {
+        for (_, add, _) in group {
             size += if *add { 1 } else { -1 };
         }
         if size == 0 {
-            empty.push(*boundary);
+            empty.push(group[0].0);
         }
     }
     let mut changes = changes.into_iter().peekable();
@@ -220,29 +220,30 @@ pub fn render_held<'a>(
     let patterns = rhythm::StepPatterns::default();
     while at < through {
         let mut changed = false;
-        while let Some((_, edits)) = changes.next_if(|(time, _)| *time <= at) {
-            for (add, note) in edits {
-                let key = selection_key(&note, &selection);
-                if add {
-                    active.insert(key);
-                } else {
-                    active.remove(&key);
-                }
+        while let Some((_, add, note)) = changes.next_if(|(time, _, _)| *time <= at) {
+            let key = selection_key(note, &selection);
+            if add {
+                active.insert(key);
+            } else {
+                active.remove(&key);
             }
             changed = true;
         }
         revision += usize::from(changed);
-        if active.is_empty() && changes.peek().is_none() {
-            break;
+        if active.is_empty() {
+            previous_key = None;
+            let Some(&(next, _, _)) = changes.peek() else {
+                break;
+            };
+            if next >= through {
+                break;
+            }
+            (index, at) = rhythm.position(next)?;
+            continue;
         }
         let decision = rhythm.decide_step(index, gate, &patterns)?;
         let step = decision.duration;
         index += 1;
-        if active.is_empty() {
-            previous_key = None;
-            at = time_math::deadline(at, step)?;
-            continue;
-        }
         if decision.repeats == 0 {
             at = time_math::deadline(at, step)?;
             continue;
@@ -289,44 +290,47 @@ fn selection_key<'a>(note: &HeldNote<'a>, selection: &Selection) -> (Beat, &'a s
     (position, note.id)
 }
 
-fn bank_changes<'a>(
-    notes: &[HeldNote<'a>],
-    mode: Bank,
-) -> BTreeMap<Beat, Vec<(bool, HeldNote<'a>)>> {
-    let mut changes = BTreeMap::<_, Vec<_>>::new();
+fn bank_changes<'a>(notes: &'a [HeldNote<'a>], mode: Bank) -> Vec<(Beat, bool, &'a HeldNote<'a>)> {
+    let mut changes = Vec::with_capacity(if mode == Bank::Held {
+        2 * notes.len()
+    } else {
+        notes.len()
+    });
     if mode == Bank::Held {
-        for &note in notes {
+        for note in notes {
             if note.onset < note.release {
-                changes.entry(note.onset).or_default().push((true, note));
-                changes.entry(note.release).or_default().push((false, note));
+                changes.push((note.onset, true, note));
+                changes.push((note.release, false, note));
             }
         }
+        changes.sort_unstable_by_key(|&(at, add, _)| (at, add));
         return changes;
     }
 
-    let mut ordered = notes.to_vec();
-    ordered.sort_by_key(|n| (n.onset, n.key));
-    let mut latched = BTreeMap::<i32, Vec<HeldNote>>::new();
+    let mut ordered: Vec<_> = notes.iter().collect();
+    ordered.sort_unstable_by_key(|n| (n.onset, n.key));
+    let mut latched = BTreeMap::<i32, Vec<&HeldNote>>::new();
     let mut held_until = Beat::from_integer(0);
     for group in ordered.chunk_by(|a, b| a.onset == b.onset) {
         let start = group[0].onset;
-        let edits = changes.entry(start).or_default();
         if mode == Bank::LatchedReplace && start >= held_until {
-            edits.extend(latched.values().flatten().map(|n| (false, *n)));
+            changes.extend(latched.values().flatten().map(|n| (start, false, *n)));
             latched.clear();
         }
         for pitch in group.chunk_by(|a, b| a.key == b.key) {
             let key = pitch[0].key;
             if mode == Bank::LatchedToggle {
                 if let Some(previous) = latched.remove(&key) {
-                    edits.extend(previous.into_iter().map(|n| (false, n)));
+                    changes.extend(previous.into_iter().map(|n| (start, false, n)));
                     continue;
                 }
             }
             for &note in pitch {
                 held_until = held_until.max(note.release);
-                latched.entry(key).or_default().push(note);
-                edits.push((true, note));
+                if mode != Bank::LatchedAdd {
+                    latched.entry(key).or_default().push(note);
+                }
+                changes.push((start, true, note));
             }
         }
     }

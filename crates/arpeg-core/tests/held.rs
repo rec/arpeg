@@ -2,6 +2,46 @@ use arpeg_core::rhythm::Rhythm;
 use arpeg_core::{Bank, Beat, HeldNote, Selection, render_held};
 use serde_json::Value;
 
+#[test]
+fn sparse_render_keeps_absolute_phase_and_clips_at_the_first_gap() {
+    // Many short notes fall entirely between opportunities after a long rest.
+    let mut notes: Vec<_> = (0..50_000)
+        .map(|i| HeldNote {
+            id: "between",
+            key: 60,
+            onset: Beat::new(1_800_001 + 2 * i, 2),
+            release: Beat::new(3_600_003 + 4 * i, 4),
+        })
+        .collect();
+    notes.push(HeldNote {
+        id: "last",
+        key: 62,
+        onset: Beat::new(1_900_001, 2),
+        release: Beat::new(3_800_005, 4),
+    });
+    let rendered = render_held(
+        &notes,
+        Bank::Held,
+        Selection::Played,
+        Rhythm::Euclidean {
+            step: 1.into(),
+            swing: Beat::new(1, 2),
+            groove: None,
+            steps: 2,
+            pulses: 1,
+            rotation: 1,
+            cycles: None,
+        },
+        1.into(),
+        950_002.into(),
+    )
+    .unwrap();
+    assert_eq!(rendered.len(), 1);
+    assert_eq!(rendered[0].onset, Beat::from_integer(950_001));
+    assert_eq!(rendered[0].gate_end, Beat::new(3_800_005, 4));
+    assert_eq!(rendered[0].bank_revision, 50_001);
+}
+
 fn ratio(text: &str) -> Beat {
     match text.split_once('/') {
         Some((numerator, denominator)) => Beat::new(

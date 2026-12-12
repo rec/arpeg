@@ -6,6 +6,7 @@ from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from fractions import Fraction
 from functools import cached_property, wraps
+from itertools import chain
 from typing import Concatenate, Literal, Self
 
 from middy import codecs, midi
@@ -305,15 +306,22 @@ class MidiPlayer(BaseModel):
         """
         if (scheduled := self.scheduled) is None:
             raise ValueError("schedule MIDI before realization")
-        samples = [self._expression_sample(c) for c in controls or []]
-        attacks = [e.at for e in scheduled.notes if e.kind == "on"] + [
-            e.at for e in scheduled.history if e.data[0] == 0x90 and e.data[2] > 0
-        ]
-        if samples and attacks and any(t != attacks[0] for t in attacks):
-            raise ValueError("expression requires scheduling each attack boundary")
-        if not (scheduled.notes or scheduled.history or scheduled.release or samples):
+        if not (scheduled.notes or scheduled.history or scheduled.release or controls):
             self.scheduled = None
             return []
+        samples = [self._expression_sample(c) for c in controls or ()]
+        if samples:
+            attacks = chain(
+                (e.at for e in scheduled.notes if e.kind == "on"),
+                (
+                    e.at
+                    for e in scheduled.history
+                    if e.data[0] == 0x90 and e.data[2] > 0
+                ),
+            )
+            first = next(attacks, None)
+            if any(t != first for t in attacks):
+                raise ValueError("expression requires scheduling each attack boundary")
         with self._output_transaction():
             output = self._realize_batch(scheduled, samples)
         self.scheduled = None
@@ -350,9 +358,9 @@ class MidiPlayer(BaseModel):
     ) -> list[Message]:
         for lane, value, _ in samples:
             self.envelfo_expression[lane] = value
-        output = self._note_messages(scheduled.notes) + self._history_messages(
-            scheduled.history
-        )
+        output = self._note_messages(scheduled.notes) if scheduled.notes else []
+        if scheduled.history:
+            output.extend(self._history_messages(scheduled.history))
         if scheduled.release:
             output.extend(self._release_output())
         if samples and scheduled.active:
@@ -669,7 +677,6 @@ class MidiPlayer(BaseModel):
         output: list[Message] = []
         channel = self.profile.body.channel
         owner = f"{channel}:history"
-        initialized: set[tuple[Fraction, str | None]] = set()
         attacks = {
             (e.at, e.source_note): e
             for e in events
@@ -677,13 +684,12 @@ class MidiPlayer(BaseModel):
         }
         for event in events:
             kind = event.data[0] & 0xF0
-            group = (event.at, event.source_note)
+            release = kind == 0x80 or kind == 0x90 and event.data[2] == 0
             if (
-                group in attacks
-                and group not in initialized
-                and not (kind == 0x80 or kind == 0x90 and event.data[2] == 0)
+                not release
+                and (attack := attacks.pop((event.at, event.source_note), None))
+                is not None
             ):
-                attack = attacks[group]
                 assert attack.source_note is not None
                 self._start_note(
                     attack.at,
@@ -693,7 +699,6 @@ class MidiPlayer(BaseModel):
                     owner,
                     channel,
                 )
-                initialized.add(group)
                 if self.suppressed_note:
                     continue
                 self.channel_offsets[channel] = attack.tuning_semitones
@@ -719,7 +724,7 @@ class MidiPlayer(BaseModel):
                 policy = self.profile.body.expression
                 if policy.lanes.get(lane, policy.source) != "recorded":
                     continue
-            if kind == 0x80 or kind == 0x90 and event.data[2] == 0:
+            if release:
                 self._end_note(event.at, event.data[2], owner)
             wire = tuning_message(
                 event.data,

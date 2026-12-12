@@ -377,7 +377,7 @@ impl MidiPlayer {
             .iter()
             .map(|&(p, v)| self.expression_sample(p, v))
             .collect::<Result<Vec<_>, _>>()?;
-        let attacks: Vec<_> = scheduled
+        let mut attacks = scheduled
             .notes
             .iter()
             .filter_map(|e| matches!(e.kind, OutputKind::NoteOn { .. }).then_some(e.at))
@@ -386,12 +386,11 @@ impl MidiPlayer {
                     .history
                     .iter()
                     .filter_map(|e| (e.data[0] == 0x90 && e.data[2] > 0).then_some(e.at)),
-            )
-            .collect();
+            );
         if !samples.is_empty()
             && attacks
-                .first()
-                .is_some_and(|first| attacks.iter().any(|at| at != first))
+                .next()
+                .is_some_and(|first| attacks.any(|at| at != first))
         {
             return Err("expression requires scheduling each attack boundary");
         }
@@ -447,7 +446,9 @@ impl MidiPlayer {
             self.envelfo_expression.insert(*lane, *value);
         }
         let mut output = self.note_messages(&scheduled.notes)?;
-        output.extend(self.history_messages(&scheduled.history)?);
+        if !scheduled.history.is_empty() {
+            output.extend(self.history_messages(&scheduled.history)?);
+        }
         if scheduled.release {
             self.release_output(&mut output);
         }
@@ -806,7 +807,6 @@ impl MidiPlayer {
         let mut output = Vec::new();
         for event in events {
             let channel = event.channel;
-            let settings = self.channels[&channel].clone();
             match event.kind {
                 OutputKind::NoteOn {
                     id,
@@ -815,10 +815,11 @@ impl MidiPlayer {
                     velocity,
                     tuning_semitones,
                 } => {
+                    let strum = self.channels[&channel].strum;
                     let replaced: Vec<_> = self
                         .sounding
                         .iter()
-                        .filter(|((c, _), n)| *c == channel && (!settings.strum || n.key == key))
+                        .filter(|((c, _), n)| *c == channel && (!strum || n.key == key))
                         .map(|(k, _)| *k)
                         .collect();
                     for (c, i) in replaced {
@@ -844,6 +845,7 @@ impl MidiPlayer {
                         continue;
                     }
                     self.channel_offsets.insert(channel, tuning_semitones);
+                    let settings = &self.channels[&channel];
                     let mut entry = expression::entry_messages(
                         &settings.sources,
                         &self.expression,
@@ -878,26 +880,25 @@ impl MidiPlayer {
     fn history_messages(&mut self, events: &[RealizedEvent]) -> Result<Vec<Vec<u8>>, &'static str> {
         let mut output = Vec::new();
         let channel = self.channel;
-        let settings = self.channels[&channel].clone();
-        let attacks = events
+        let mut attacks = events
             .iter()
             .filter(|e| e.data[0] == 0x90 && e.data[2] > 0)
             .map(|e| {
                 (
-                    (e.at, e.source_note.clone()),
+                    (e.at, e.source_note.as_str()),
                     (e.data[1], e.data[2], e.tuning_semitones),
                 )
             })
             .collect::<std::collections::BTreeMap<_, _>>();
-        let mut initialized = std::collections::BTreeSet::new();
         for event in events {
             let kind = event.data[0] & 0xf0;
-            let group = (event.at, event.source_note.clone());
-            if attacks.contains_key(&group)
-                && !initialized.contains(&group)
-                && !(kind == 0x80 || kind == 0x90 && event.data[2] == 0)
-            {
-                let (key, velocity, tuning_semitones) = attacks[&group];
+            let release = kind == 0x80 || kind == 0x90 && event.data[2] == 0;
+            let attack = if release {
+                None
+            } else {
+                attacks.remove(&(event.at, event.source_note.as_str()))
+            };
+            if let Some((key, velocity, tuning_semitones)) = attack {
                 self.start_note(
                     event.at,
                     event.source_note.clone(),
@@ -906,11 +907,11 @@ impl MidiPlayer {
                     channel,
                     0,
                 );
-                initialized.insert(group);
                 if self.suppressed_note {
                     continue;
                 }
                 self.channel_offsets.insert(channel, tuning_semitones);
+                let settings = &self.channels[&channel];
                 let mut entry = expression::entry_messages(
                     &settings.sources,
                     &self.expression,
@@ -930,17 +931,17 @@ impl MidiPlayer {
                 continue;
             }
             if let Some(lane) = expression::lane(&event.data) {
-                if settings.sources[&lane] != Source::Recorded {
+                if self.channels[&channel].sources[&lane] != Source::Recorded {
                     continue;
                 }
             }
-            if kind == 0x80 || kind == 0x90 && event.data[2] == 0 {
+            if release {
                 self.end_note(event.at, event.data[2], channel, 0);
             }
             let mut wire = expression::tuning_message(
                 event.data.clone(),
                 self.channel_offsets.get(&channel).copied().unwrap_or(0.0),
-                settings.bend_range,
+                self.channels[&channel].bend_range,
             )?;
             if wire[0] < 0xf0 {
                 wire[0] = (wire[0] & 0xf0) | channel;

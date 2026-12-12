@@ -11,6 +11,33 @@ from ufor.control import TempoMap
 from arpeg.held import render_held
 
 
+def test_silent_prefix_preserves_swung_grid_phase() -> None:
+    case = json.loads(Path("conformance/held-chord.json").read_text())
+    case["profile"]["body"]["rhythm"]["swing"] = "2/3"
+    phrase = case["phrase"]
+    start = 54_000_001
+    phrase["end_tick"] = start + 120
+    phrase["notes"] = [
+        dict(
+            phrase["notes"][0],
+            onset_tick=start,
+            gate_end_tick=start + 120,
+            cell_end_tick=start + 120,
+        )
+    ]
+    occurrences = render_held(
+        ArpeggiatorScore.model_validate(case["profile"]),
+        CapturedPhrase.model_validate(phrase),
+        TempoMap.model_validate(case["tempo"]),
+        Fraction(225_001),
+        "synth",
+    )
+    assert [o.onset for o in occurrences] == [
+        225_000 + Fraction(1, 3),
+        Fraction(450_001, 2),
+    ]
+
+
 def test_euclidean_renderer_matches_shared_exact_trace() -> None:
     chord = json.loads(Path("conformance/held-chord.json").read_text())
     profile = ArpeggiatorScore.model_validate(

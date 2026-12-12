@@ -18,7 +18,7 @@ from ufor.arpeggiator_capture import CapturedPhrase, Occurrence, SourceNote
 from ufor.base import Identifier
 from ufor.control import Clock, TempoMap
 
-from .rhythm import allows_step, grid_duration, grid_onset, rhythm_position
+from .rhythm import allows_step, grid_duration, rhythm_position
 
 
 def render_held(
@@ -100,6 +100,7 @@ def render_held(
     if steps > 1_000_000:
         raise ValueError("file rendering exceeds one million rhythm steps")
     changes = _bank_changes(note_times, body.bank)
+    del note_times
     empty: list[Fraction] = []
     size = 0
     for boundary, edits in changes:
@@ -110,11 +111,9 @@ def render_held(
     occurrences: list[Occurrence] = []
     active: list[tuple[Fraction, str]] = []
     previous_key: tuple[Fraction, str] | None = None
-    revision = cursor = 0
-    for index in range(steps):
-        if not active and cursor == len(changes):
-            break
-        at = grid_onset(step, body.rhythm.swing, index, body.rhythm.groove)
+    revision = cursor = index = 0
+    at = Fraction(0)
+    while index < steps:
         changed = False
         while cursor < len(changes) and changes[cursor][0] <= at:
             for add, note in changes[cursor][1]:
@@ -122,24 +121,28 @@ def render_held(
                 if add:
                     insort(active, key)
                 else:
-                    active.remove(key)
+                    active.pop(bisect_right(active, key) - 1)
             cursor += 1
             changed = True
         if changed:
             revision += 1
         if not active:
             previous_key = None
+            if cursor == len(changes) or changes[cursor][0] >= through:
+                break
+            index, at = rhythm_position(body.rhythm, changes[cursor][0])
             continue
-        if not allows_step(body.rhythm, index):
+        duration = grid_duration(step, body.rhythm.swing, index, body.rhythm.groove)
+        play = allows_step(body.rhythm, index)
+        index += 1
+        onset = at
+        at += duration
+        if not play:
             continue
         rank = bisect_right(active, previous_key) if previous_key is not None else 0
         previous_key = active[rank % len(active)]
-        gate_end = (
-            at
-            + grid_duration(step, body.rhythm.swing, index, body.rhythm.groove)
-            * body.gate
-        )
-        if (i := bisect_right(empty, at)) < len(empty):
+        gate_end = onset + duration * body.gate
+        if (i := bisect_right(empty, onset)) < len(empty):
             gate_end = min(gate_end, empty[i])
         occurrences.append(
             Occurrence(
@@ -150,7 +153,7 @@ def render_held(
                 destination=destination,
                 trigger_id=f"arp-{len(occurrences)}",
                 clock=Clock.beats,
-                onset=at,
+                onset=onset,
                 gate_end=gate_end,
             )
         )
@@ -200,6 +203,7 @@ def _bank_changes(
                 toggled_off.add(note.key)
             seen.add(note.key)
             if note.key not in toggled_off:
-                latched.setdefault(note.key, []).append(note)
+                if bank.update != "add":
+                    latched.setdefault(note.key, []).append(note)
                 edits.append((True, note))
     return list(changes.items())
