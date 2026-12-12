@@ -60,11 +60,10 @@ class MusicalValue(BaseModel, frozen=True):
     tuning_semitones: float = 0
 
 
-class LiveArpeggiator(Arpeggiator[MusicalValue, LiveEvent]):
+class LiveArpeggiator(Arpeggiator[MusicalValue, LiveEvent, PerformancePorts]):
     """Musical preparation and MIDI realization around the shared item engine."""
 
     profile: ArpeggiatorScore = Field(frozen=True)
-    ports: PerformancePorts | None = None
     lanes: dict[str, LiveArpeggiator] = Field(default_factory=dict)
 
     @model_validator(mode="after")

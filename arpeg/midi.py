@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Generator
 from contextlib import contextmanager
 from fractions import Fraction
 from functools import cached_property, wraps
@@ -320,7 +320,7 @@ class MidiPlayer(BaseModel):
         return output
 
     @contextmanager
-    def _output_transaction(self) -> Iterator[None]:
+    def _output_transaction(self) -> Generator[None]:
         """Retain the last returned MIDI state if assembling the next output fails."""
         ownership = self.output_notes.copy()
         offsets = self.channel_offsets.copy()

@@ -52,6 +52,7 @@ from .timing_ports import TimingPorts
 
 Payload = TypeVar("Payload")
 Event = TypeVar("Event")
+Ports = TypeVar("Ports", bound=TimingPorts)
 
 
 class EngineSettings(BaseModel, frozen=True):
@@ -128,7 +129,7 @@ class Occurrence(BaseModel, Generic[Payload], frozen=True):
     accent: Fraction = Fraction(1)
 
 
-class Arpeggiator(BaseModel, Generic[Payload, Event]):
+class Arpeggiator(BaseModel, Generic[Payload, Event, Ports]):
     """Shared held/latched bank, selection, rhythm, and occurrence lifecycle.
 
     Input identities and ordering ranks are independent of opaque payloads.
@@ -136,7 +137,7 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
     """
 
     settings: EngineSettings = EngineSettings()
-    ports: TimingPorts | None = None
+    ports: Ports | None = None
     next_step: Fraction = Fraction(0)
     step_index: int = 0
     bank_revision: int = 0
@@ -173,14 +174,6 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
     ) -> list[SerializeAsAny[_Attack[Payload]]]:
         """Keep snapshots in emission order, including simultaneous attacks."""
         return list(reversed(attacks))
-
-    @model_validator(mode="after")
-    def prepare_ports(self) -> Self:
-        if self.ports is None:
-            self.ports = TimingPorts(
-                gate=self.settings.gate, density=self.settings.probability
-            )
-        return self
 
     @cached_property
     def bank_mode(self) -> HeldBank | LatchedBank:
@@ -966,7 +959,15 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
         return 0, position, note.source_id, 0
 
 
-class TokenArpeggiator(Arpeggiator[str, Occurrence[str]]):
+class TokenArpeggiator(Arpeggiator[str, Occurrence[str], TimingPorts]):
+    @model_validator(mode="after")
+    def prepare_ports(self) -> Self:
+        if self.ports is None:
+            self.ports = TimingPorts(
+                gate=self.settings.gate, density=self.settings.probability
+            )
+        return self
+
     def _event(
         self,
         at: Fraction,
