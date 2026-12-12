@@ -22,6 +22,21 @@ pub struct BankNote {
     pub octave_index: usize,
 }
 
+impl BankNote {
+    pub(crate) fn at_layer((note, octave_index): (&Self, usize)) -> Self {
+        Self {
+            octave_index,
+            ..note.clone()
+        }
+    }
+
+    pub(crate) fn matches(&self, (note, layer): (&Self, usize)) -> bool {
+        self.octave_index == layer
+            && self.note_id == note.note_id
+            && self.capture_id == note.capture_id
+    }
+}
+
 pub struct CaptureBank {
     pub octaves: Octaves,
     pub mode: CaptureMode,
@@ -294,16 +309,19 @@ impl CaptureBank {
             }
             self.selected_revision = self.revision;
         }
-        let ordered = self.ordered_notes(match self.selection {
+        let mut ordered = self.note_layers(match self.selection {
             Selection::Transition(_)
             | Selection::IntervalEnvelope(_)
             | Selection::IndexPattern { .. } => &Selection::Ascending,
             _ => &self.selection,
         })?;
-        let position = self
-            .last_selected
-            .as_ref()
-            .and_then(|r| ordered.iter().position(|n| n == r));
+        let position = || {
+            self.last_selected
+                .as_ref()
+                .and_then(|r| ordered.clone().position(|n| r.matches(n)))
+        };
+        let mut choice_count = self.choice_count;
+        let mut pattern_position = self.pattern_position;
         let rank = match &self.selection {
             Selection::IndexPattern {
                 indices,
@@ -311,11 +329,12 @@ impl CaptureBank {
                 ..
             } => {
                 let index = indices[self.pattern_position];
-                self.pattern_position = (self.pattern_position + 1) % indices.len();
+                pattern_position = (pattern_position + 1) % indices.len();
                 if *rest_outside && index >= ordered.len() as u64 {
-                    return Ok(None);
+                    None
+                } else {
+                    Some((index % ordered.len() as u64) as usize)
                 }
-                Some((index % ordered.len() as u64) as usize)
             }
             Selection::Transition(selection) => {
                 if chance.seed.is_none() {
@@ -324,9 +343,9 @@ impl CaptureBank {
                 chance.transition_rank(
                     selection,
                     ordered.len(),
-                    position,
+                    position(),
                     self.revision as u64,
-                    &mut self.choice_count,
+                    &mut choice_count,
                 )
             }
             Selection::IntervalEnvelope(selection) => {
@@ -336,20 +355,36 @@ impl CaptureBank {
                 chance.interval_rank(
                     selection,
                     ordered.len(),
-                    position,
+                    position(),
                     self.revision as u64,
                     step,
                 )
             }
-            _ => Some(position.map_or(0, |i| (i + 1) % ordered.len())),
+            _ => Some(position().map_or(0, |i| (i + 1) % ordered.len())),
         };
-        let Some(rank) = rank else { return Ok(None) };
-        let selected = ordered[rank].clone();
+        let selected = rank
+            .and_then(move |i| ordered.nth(i))
+            .map(BankNote::at_layer);
+        self.pattern_position = pattern_position;
+        self.choice_count = choice_count;
+        let Some(selected) = selected else {
+            return Ok(None);
+        };
         self.last_selected = Some(selected.clone());
         Ok(Some(selected))
     }
 
     pub fn ordered_notes(&self, selection: &Selection) -> Result<Vec<BankNote>, &'static str> {
+        Ok(self
+            .note_layers(selection)?
+            .map(BankNote::at_layer)
+            .collect())
+    }
+
+    pub(crate) fn note_layers(
+        &self,
+        selection: &Selection,
+    ) -> Result<impl ExactSizeIterator<Item = (&BankNote, usize)> + Clone, &'static str> {
         if self.octaves.offsets.is_empty() {
             return Err("octave offsets must not be empty");
         }
@@ -388,18 +423,15 @@ impl CaptureBank {
         };
         Ok(self
             .octaves
-            .indices(self.published.len(), reverse)?
-            .into_iter()
-            .map(|(i, j)| BankNote {
-                octave_index: j,
-                ..self.published[match pitch_order {
+            .iter_indices(self.published.len(), reverse)?
+            .map(move |(i, j)| {
+                let index = match pitch_order {
                     Some(indices) => indices[i],
                     None if reverse => self.published.len() - 1 - i,
                     None => i,
-                }]
-                .clone()
-            })
-            .collect())
+                };
+                (&self.published[index], j)
+            }))
     }
 
     pub fn source(&self, id: &str) -> Result<&CapturedPhrase, &'static str> {

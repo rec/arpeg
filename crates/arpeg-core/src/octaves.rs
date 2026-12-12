@@ -24,21 +24,25 @@ impl Default for Octaves {
 
 impl Octaves {
     pub fn indices(&self, size: usize, reverse: bool) -> Result<Vec<(usize, usize)>, &'static str> {
-        if size.saturating_mul(self.offsets.len()) > 65_536 {
+        Ok(self.iter_indices(size, reverse)?.collect())
+    }
+
+    pub(crate) fn iter_indices(
+        &self,
+        size: usize,
+        reverse: bool,
+    ) -> Result<impl ExactSizeIterator<Item = (usize, usize)> + Clone, &'static str> {
+        let layers = self.offsets.len();
+        let count = size.saturating_mul(layers);
+        if count > 65_536 {
             return Err("octave expansion exceeds 65536 entries");
         }
-        let mut layers: Vec<_> = (0..self.offsets.len()).collect();
-        if reverse {
-            layers.reverse();
-        }
-        Ok(match self.traversal {
-            Traversal::NotesFirst => layers
-                .into_iter()
-                .flat_map(|j| (0..size).map(move |i| (i, j)))
-                .collect(),
-            Traversal::OctavesFirst => (0..size)
-                .flat_map(|i| layers.iter().map(move |j| (i, *j)))
-                .collect(),
-        })
+        Ok((0..count).map(move |rank| {
+            let (i, j) = match self.traversal {
+                Traversal::NotesFirst => (rank % size, rank / size),
+                Traversal::OctavesFirst => (rank / layers, rank % layers),
+            };
+            (i, if reverse { layers - 1 - j } else { j })
+        }))
     }
 }

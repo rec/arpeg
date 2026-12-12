@@ -374,13 +374,16 @@ impl HistoryArpeggiator {
             return Ok(());
         };
         let note = if self.ports.selection_offset != 0 {
-            let ranked = self.bank.ordered_notes(&Selection::Ascending)?;
-            let rank = ranked.iter().position(|r| *r == note).unwrap();
+            let mut ranked = self.bank.note_layers(&Selection::Ascending)?;
+            let rank = ranked
+                .clone()
+                .position(|r| note.matches(r))
+                .ok_or("missing selected note")?;
             let Some(rank) = self.ports.offset_rank(rank, ranked.len()) else {
                 self.ports.outcome(false);
                 return Ok(());
             };
-            ranked[rank].clone()
+            crate::bank::BankNote::at_layer(ranked.nth(rank).ok_or("missing offset note")?)
         } else {
             note
         };
@@ -416,7 +419,6 @@ impl HistoryArpeggiator {
                 source_event: None,
             });
         }
-        let phrase = self.bank.source(&note.capture_id)?;
         let events = gesture::render(
             phrase,
             &[Placement {

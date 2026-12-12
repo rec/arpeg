@@ -37,13 +37,6 @@ pub enum OverlapPolicy {
     Handoff,
 }
 
-#[derive(Clone, Copy)]
-struct Reservation {
-    channel: u8,
-    gate_end: Tick,
-    last_control: Tick,
-}
-
 struct OrderedEvent {
     phase: u8,
     serial: usize,
@@ -75,7 +68,8 @@ pub fn render(
     {
         return Err("placements must have nonnegative ordered onsets");
     }
-    let mut reservations = Vec::<Reservation>::new();
+    // Onsets are ordered and controls end strictly before the gate.
+    let mut busy_until = [Tick::from_integer(0); 16];
     let mut events = Vec::<OrderedEvent>::new();
     for (position, placement) in placements.iter().enumerate() {
         let note = phrase
@@ -109,38 +103,11 @@ pub fn render(
         } else {
             planned_end
         };
-        let mut controls = Vec::new();
-        for &index in &note.expression_events {
-            let source_tick = phrase
-                .events
-                .get(index)
-                .ok_or("missing expression event")?
-                .tick;
-            let delta = source_tick.checked_sub(note.onset_tick).ok_or(OVERFLOW)?;
-            let at = add(placement.onset, mul(delta.into(), units_per_tick)?)?;
-            if at < end {
-                controls.push((index, at));
-            }
-        }
         let channel = *channels
             .iter()
-            .find(|channel| {
-                reservations.iter().all(|reservation| {
-                    reservation.channel != **channel
-                        || reservation.gate_end <= placement.onset
-                            && reservation.last_control < placement.onset
-                })
-            })
+            .find(|&&c| busy_until[usize::from(c)] <= placement.onset)
             .ok_or("no MIDI channel is free for independent expression")?;
-        reservations.push(Reservation {
-            channel,
-            gate_end: end,
-            last_control: controls
-                .iter()
-                .map(|&(_, at)| at)
-                .max()
-                .unwrap_or(Tick::from_integer(-1)),
-        });
+        busy_until[usize::from(channel)] = end;
         let emitter = Emitter {
             phrase,
             note,
@@ -162,8 +129,17 @@ pub fn render(
             Some(note.onset_event),
             None,
         )?;
-        for (index, at) in controls {
-            emitter.append(&mut events, at, 3, Some(index), None)?;
+        for &index in &note.expression_events {
+            let source_tick = phrase
+                .events
+                .get(index)
+                .ok_or("missing expression event")?
+                .tick;
+            let delta = source_tick.checked_sub(note.onset_tick).ok_or(OVERFLOW)?;
+            let at = add(placement.onset, mul(delta.into(), units_per_tick)?)?;
+            if at < end {
+                emitter.append(&mut events, at, 3, Some(index), None)?;
+            }
         }
         let release = [0x80 | channel, note.key, 0];
         emitter.append(

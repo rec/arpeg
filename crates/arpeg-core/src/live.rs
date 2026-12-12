@@ -244,8 +244,7 @@ impl Processor for PerformancePorts {
         }
         let active: Vec<_> = self
             .octaves
-            .indices(active.len(), false)?
-            .into_iter()
+            .iter_indices(active.len(), false)?
             .map(|(i, j)| Item {
                 id: active[i].id * self.octaves.offsets.len() as u64 + j as u64,
                 source_id: active[i].id,
