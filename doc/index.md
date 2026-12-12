@@ -1,21 +1,18 @@
 # arpeg
 
-An expressive arpeggiator with Python reference engines, a Rust MIDI host,
-and WebAssembly bindings.
+Turn a held chord or a recorded phrase into a rhythmic sequence. Choose
+the order and timing of the notes, then send the result to a synth or
+use the events in your own program.
 
-- [Connecting enveLFO](envelfo.md): expression controls and host scheduling.
-- [Marked samples](marked-samples.md): source regions and playback guarantees.
-- [Verification](performance.md): checks, host limits, and hardware gaps.
-- Use [up.toml](../conformance/up.toml) with the MIDI player.
+- [Play a chord in Python](chords.md) without a MIDI device.
+- [Play a MIDI instrument](performance.md) and record a phrase.
+- [Sequence words or other tokens](tokens.md) by rank.
+- [Reorder parts of a recording](marked-samples.md) using frame markers.
+- [Shape each note with enveLFO](envelfo.md) using a pressure envelope.
 
-The [sample configuration](sample-config.toml) is for the Python item engine.
-From the checkout, load it with
+Run the examples from the [arpeg checkout](https://github.com/rec/arpeg)
+with Python 3.13 or later. Select the project’s `.venv` interpreter after setup.
 
-```python
-from pathlib import Path
-from tomllib import loads
-
-from arpeg.engine import EngineSettings
-
-settings = EngineSettings.model_validate(loads(Path("doc/sample-config.toml").read_text()))
+```sh
+uv sync --frozen --no-editable
 ```
