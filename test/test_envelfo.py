@@ -201,8 +201,20 @@ def test_performance_samples_follow_the_patch_clock() -> None:
     for action in trace["observations"]:
         at = Fraction(action["at_us"], 1_000_000)
         observation = bridge.observe(at, next_delivery=at + Fraction(1, 1000))
-        for sample in observation.step_controls:
-            assert sample.value == Fraction(action["value"])
+        expected = Fraction(action["value"])
+        assert [(s.port.value, s.value) for s in observation.step_controls] == [
+            ("gate", expected),
+            ("density", expected),
+        ]
+
+
+def test_density_keeps_the_decimal_sample() -> None:
+    case = loads(Path("conformance/envelfo-performance.toml").read_text())[
+        "fractional_density"
+    ]
+    bridge = _performance_bridge({"density": case["sample"]})
+    observation = bridge.observe(Fraction(0), next_delivery=Fraction(1, 8))
+    assert observation.step_controls[0].value == Fraction(case["python"])
 
 
 @pytest.mark.parametrize("value", [float(-(2**63)), float(2**63 - 1024)])

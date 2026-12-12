@@ -368,10 +368,19 @@ fn performance_samples_follow_the_patch_clock() {
             .unwrap()
             .parse::<arpeg_core::Beat>()
             .unwrap();
-        for (_, value) in observation.step_controls {
-            assert_eq!(value, expected);
-        }
+        assert_eq!(
+            observation.step_controls,
+            [(InputPort::Gate, expected), (InputPort::Density, expected)]
+        );
     }
+    let case = &trace["fractional_density"];
+    let mut bridge =
+        performance_bridge(&[(InputPort::Density, case["sample"].as_float().unwrap())]);
+    let observation = bridge.observe(Time::ZERO, Time::ONE, &Seconds).unwrap();
+    assert_eq!(
+        observation.step_controls[0].1.to_string(),
+        case["rust"].as_str().unwrap()
+    );
 }
 
 #[cfg_attr(not(target_arch = "wasm32"), test)]

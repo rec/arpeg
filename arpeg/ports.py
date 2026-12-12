@@ -30,12 +30,8 @@ class PerformancePorts(TimingPorts):
             arpeggiator_ports.ArpeggiatorInputPort.pressure,
         ):
             raise ValueError("expression controls require the MIDI player")
-        if (
-            control.port == arpeggiator_ports.ArpeggiatorInputPort.density
-            and 0 < control.value < 1
-            and seed is None
-        ):
-            raise ValueError("density between zero and one requires an explicit seed")
+        if control.port != arpeggiator_ports.ArpeggiatorInputPort.transposition:
+            super().check_control(control, seed)
 
     def begin_step(
         self,

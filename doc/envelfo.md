@@ -34,7 +34,8 @@ At each scheduled boundary:
    exact host time. Same-time hits retain order and distinct command ordinals.
 3. Call `observe` once after those hits, with the explicit `next_delivery` time
    for Threshold edges.
-4. Pass its controls to `realize` and deliver returned MIDI in order. Releases
+4. Pass the expression controls (`observation.controls`) to `realize` and
+   deliver returned MIDI in order. Releases
    precede entry controllers and attacks. Drain again for note lifecycle events.
 5. Submit `step_controls` through `player.control` at that same host time after
    realization. They publish at the next step; the current attack, gate, and
@@ -115,15 +116,19 @@ for sample in observation.step_controls:
 
 Returned observations contain named floating-point values, rational controls,
 and Patch events. Preserve or deliver returned events as part of host state.
-Python converts decimal signal values to fractions; Rust uses its rational
-approximation. Normalized-range checks and MIDI quantization still apply.
+Seeded hits match across languages when the rational density and decision
+inputs match. Python treats `0.3333333333333333` as a decimal fraction while
+Rust recovers 1/3. Their different denominators can produce different hits
+with the same seed. For repeatable cross-language playback, supply exact
+rational controls or quantize Patch density to binary fractions such as 3/8.
 
 ## Rust and continuation
 
 See the [Rust composition tests](../crates/arpeg-envelfo/tests/composition.rs)
 for complete construction and the same schedule/receive/observe/realize sequence.
 The final `EnveLFOBridge::new` argument maps performance ports to named outputs;
-pass an empty vector for expression-only use. After realization, submit each
+pass an empty vector for expression-only use. Pass the expression controls
+to `player.realize(&observation.controls)`, then submit each
 `step_controls` pair through `player.control(at_us, port, value)`.
 They share the [composition trace](../conformance/envelfo-composition.toml)
 with [Python](../test/test_envelfo.py).
