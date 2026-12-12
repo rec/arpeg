@@ -10,9 +10,11 @@ import tyro
 from middy import codecs
 from middy.messages import ControlChange, NoteOff, NoteOn
 from pydantic import BaseModel, Field
+from reccy.checks import Outcome, Report, Result
 
 from arpeg.midi import MidiPlayer
 from arpeg.profile import parse_profile
+from arpeg.tuning import PreparedTuning
 
 
 class CheckPerformance(BaseModel, frozen=True):
@@ -81,11 +83,12 @@ class CheckPerformance(BaseModel, frozen=True):
             ):
                 raise RuntimeError("Stop did not release an owned occurrence")
             releases += 1
-        if owned or attacks != releases or exhausted:
+        elapsed = perf_counter_ns() - origin
+        report = performance_report(len(owned), attacks, releases, exhausted)
+        if not report.ok:
             raise RuntimeError(
                 "Load check left owned notes or exhausted an event buffer"
             )
-        elapsed = perf_counter_ns() - origin
         samples.sort()
         lateness.sort()
         print(
@@ -110,6 +113,48 @@ class CheckPerformance(BaseModel, frozen=True):
                 sort_keys=True,
             )
         )
+
+
+def tuning_report(tuning: PreparedTuning, notes: list[int]) -> Report:
+    """Check selected tuning indices before measuring a performance."""
+    results: list[Result] = []
+    indices = {f"note.{n}": n for n in notes}
+    for key, note in indices.items():
+        try:
+            pitch = tuning.pitch(note)
+        except RuntimeError as error:
+            results.append(Result(key=key, outcome=Outcome.failed, detail=str(error)))
+        else:
+            results.append(
+                Result(key=key, outcome=Outcome.passed, detail=f"MIDI pitch {pitch}")
+            )
+    return Report(required=list(indices), results=results)
+
+
+def performance_report(
+    owned: int, attacks: int, releases: int, exhausted: bool
+) -> Report:
+    """Check the final counters outside the measured playback loop."""
+    return Report(
+        required=["released", "balanced", "capacity"],
+        results=[
+            Result(
+                key="released",
+                outcome=Outcome.failed if owned else Outcome.passed,
+                detail=f"{owned} notes still owned",
+            ),
+            Result(
+                key="balanced",
+                outcome=Outcome.passed if attacks == releases else Outcome.failed,
+                detail=f"{attacks} attacks and {releases} releases",
+            ),
+            Result(
+                key="capacity",
+                outcome=Outcome.failed if exhausted else Outcome.passed,
+                detail="Buffer exhausted" if exhausted else "Buffer within capacity",
+            ),
+        ],
+    )
 
 
 def check_phrase(root: Path, notes: int) -> None:
