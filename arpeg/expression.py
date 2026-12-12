@@ -25,7 +25,11 @@ def expression_lane(data: list[int]) -> ExpressionLane | None:
 
 def envelfo_message(lane: ExpressionLane, value: Fraction) -> list[int]:
     if lane == ExpressionLane.bend:
-        wheel = floor(8192 + value * (8192 if value < 0 else 8191) + Fraction(1, 2))
+        from middy.controls import pitch_bend_from_ratio
+
+        wheel = 8192 + pitch_bend_from_ratio(
+            numerator=value.numerator, denominator=value.denominator
+        )
         return [0xE0, wheel & 127, wheel >> 7]
     level = floor(value * 127 + Fraction(1, 2))
     return [0xB0, 2, level] if lane == ExpressionLane.breath else [0xD0, level]
@@ -58,11 +62,13 @@ def tuning_message(
 ) -> list[int]:
     if bend_range is None or data[0] != 0xE0:
         return data
+    from middy.controls import normalize_pitch_bend, pitch_bend_from_normalized
+
     wheel = data[1] + 128 * data[2] - 8192
-    value = wheel / (8192 if wheel < 0 else 8191) + offset / bend_range
+    value = normalize_pitch_bend(value=wheel) + offset / bend_range
     if not -1 <= value <= 1:
         raise RuntimeError(
             "tuning plus expression exceeds the configured MIDI bend range"
         )
-    level = floor(8192 + value * (8192 if value < 0 else 8191) + 0.5)
+    level = 8192 + pitch_bend_from_normalized(value=value)
     return [0xE0, level & 127, level >> 7]

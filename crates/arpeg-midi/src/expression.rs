@@ -3,6 +3,7 @@
 use std::collections::BTreeMap;
 
 use arpeg_core::{Beat, ports::InputPort};
+use middy_pitch::{normalize_pitch_bend, pitch_bend_from_normalized, pitch_bend_from_ratio};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Lane {
@@ -41,14 +42,13 @@ pub fn envelfo_message(lane: Lane, value: Beat) -> Result<Vec<u8>, &'static str>
     if value < lower.into() || value > 1.into() {
         return Err("expression sample is outside its normalized range");
     }
-    let (base, scale) = if lane == Lane::Bend {
-        (8192, if value < 0.into() { 8192 } else { 8191 })
+    let level = if lane == Lane::Bend {
+        (8192 + pitch_bend_from_ratio(*value.numer(), *value.denom())?) as u16
     } else {
-        (0, 127)
+        let denominator = i128::from(*value.denom());
+        let numerator = i128::from(*value.numer()) * 127;
+        ((2 * numerator + denominator) / (2 * denominator)) as u16
     };
-    let denominator = i128::from(*value.denom());
-    let numerator = base * denominator + i128::from(*value.numer()) * scale;
-    let level = ((2 * numerator + denominator) / (2 * denominator)) as u16;
     Ok(match lane {
         Lane::Breath => vec![0xb0, 2, level as u8],
         Lane::Bend => vec![0xe0, (level & 127) as u8, (level >> 7) as u8],
@@ -98,11 +98,9 @@ pub fn tuning_message(
     if data[0] != 0xe0 {
         return Ok(data);
     }
-    let wheel = i32::from(data[1]) + 128 * i32::from(data[2]) - 8192;
-    let value = f64::from(wheel) / if wheel < 0 { 8192.0 } else { 8191.0 } + offset / range;
-    if !(-1.0..=1.0).contains(&value) {
-        return Err(arpeg_core::tuning::TUNING_ERROR);
-    }
-    let level = (8192.0 + value * if value < 0.0 { 8192.0 } else { 8191.0 } + 0.5).floor() as u16;
+    let wheel = i64::from(data[1]) + 128 * i64::from(data[2]) - 8192;
+    let value = normalize_pitch_bend(wheel)? + offset / range;
+    let bend = pitch_bend_from_normalized(value).map_err(|_| arpeg_core::tuning::TUNING_ERROR)?;
+    let level = (8192 + bend) as u16;
     Ok(vec![0xe0, (level & 127) as u8, (level >> 7) as u8])
 }
