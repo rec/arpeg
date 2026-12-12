@@ -48,7 +48,7 @@ Physical qualification remains open on macOS, Linux, and Windows:
 - Check clean native installations without a development environment. Pi UART
   operation needs separate qualification.
 
-See the [native qualification checklist](../plan/issues.md) for remaining cases.
+See the [native qualification checklist](../plan/issues.md#hardware-qualification-still-open).
 
 ## Browser checks
 

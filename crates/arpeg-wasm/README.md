@@ -163,8 +163,9 @@ data is embedded, so the tests need no browser filesystem.
 The Node test additionally loads the generated release module through its web
 loader and calls the exported JavaScript API. Build `dist/wasm/` first.
 
-The existing GitHub workflow now runs only on **published releases**, including
-prereleases. It builds the native executable and tests Python and Rust on Mac,
+Run **Release builds and tests** manually to test and package a candidate.
+Only publishing a release or prerelease attaches downloads to it.
+The workflow builds the native executable and tests Python and Rust on Mac,
 Linux, and Windows, then separately tests and builds WebAssembly. The browser
 module and generated bindings are retained as the `arpeg-webassembly` workflow
 artifact. The playable static site is also retained as `arpeg-web-instrument`.

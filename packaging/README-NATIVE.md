@@ -51,7 +51,7 @@ bytes per packet or assembled SysEx. Change these with `--input-packets`,
 Overflow releases owned notes, reports the error, and ends playback. Restart
 the session to obtain fresh input state. There is no queue-age cutoff. Console
 input is also bounded at 32 queued commands and 1024 bytes per line.
-These limits cover arpeg's retained input; middy separately bounds native
+These limits cover queued input only. Capture storage is separate. Middy bounds native
 receive payloads to the configured input-byte budget per input client. Driver
 buffers and allocation/object overhead are outside those limits. Observed native
 receive drops or callback panics also end the session rather than silently

@@ -116,18 +116,8 @@ rhythms. The WASM player preserves the template duration and applies gates to
 the shaped intervals. A groove cannot be combined with non-straight swing.
 The text demo keeps its existing swing controls.
 
-The musical WASM profile API also accepts `selection.kind = "transition"`
-with a seeded weight matrix. Shared traces cover its blocked-row and opening
-policies; the generated bindings are checked against the weighted-path fixture.
-The demo's existing order controls are unchanged.
-
-The musical WASM profile API accepts `selection.kind = "interval_envelope"`
-with inclusive signed rank ranges and an explicit seed. The bindings are checked
-against the same signed-movement trace as Python and native Rust.
-
-The musical WASM profile API accepts `selection.kind = "grammar"` for bounded,
-deterministic preparation of index patterns. Expansion runs before playback;
-the same motif and limits are checked through the generated bindings.
+For orders beyond the browser menu, see the [preset guide](../README.md#preset-guide)
+and [WebAssembly API](../crates/arpeg-wasm/README.md).
 
 ## Verification
 

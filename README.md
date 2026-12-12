@@ -1,6 +1,27 @@
 # arpeg
 
-🧬 An expressive arpeggiator 🧬
+Play held chords, latch them, or record expressive phrases and replay them
+as arpeggios.
+
+## Play through MIDI
+
+Download and extract the [standalone player](https://github.com/rec/arpeg/releases)
+for your platform. Open a terminal in the extracted folder. On Windows,
+use `./arpeg.exe` in place of `./arpeg`.
+
+```sh
+./arpeg list-ports
+./arpeg play profiles/up.toml 0 1 120
+```
+
+Replace 0 and 1 with your controller and synth indices. Hold a chord on
+channel 1 to play it upwards at 120 BPM. Type `pause`, `continue` or `quit`
+and press Enter. If a port disconnects, silence any lingering notes on the
+synth, list ports again and check their names before restarting.
+
+See [host setup](#midi-hosts), [preset guide](#preset-guide),
+[clock and transport](#live-clock-and-transport) and
+[building from source](#development).
 
 ## Play in a browser
 
@@ -11,51 +32,13 @@ dependencies. Build with `node web/build.mjs`, then serve `dist/web` over HTTP.
 Click **Start audio** to enable sound. The initial audio host uses a 40 ms
 presentation delay to preserve note spacing through ordinary polling jitter.
 
-## Engine
+## Preset guide
 
-The project design is in [plan/arpeggiator.md](plan/arpeggiator.md). The Python
-package and the Rust event core render held and latched notes in ascending,
-descending, and played order against an exact beat grid. Both cores process
-live held and latched notes incrementally. Python also captures expressive MIDI
-phrases with controller entry state and retained source events. Marked sample
-regions can now be lowered to source-frame notes and realized through enge's
-existing sampler. Live sample playback is not wired yet.
-
-The Python package uses uFor's portable profile and capture contracts. The Rust
-crate in `crates/arpeg-core` contains event decisions only; it has no dependency
-on Python, MIDI device libraries, or audio processing.
-
-The payload-independent state machine lives in [arpeg/engine.py](arpeg/engine.py)
-and [Rust engine.rs](crates/arpeg-core/src/engine.rs). It owns held/latched banks,
-selection, exact rhythm, and occurrence lifetimes. Input identity, ordering rank,
-and payload are separate; neither ranks nor identities have MIDI limits. Musical
-preparation supplies inversion, voicing, octave expansion, tuning, pitch bounds,
-and same-pitch collision handling around that state machine. Existing MIDI
-capture/history and gesture processing remain musical modules.
-
-arpeg and enveLFO remain separate projects. Their optional bridge connects them
-without making either runtime depend on the other.
-
-The second example is [keyboard-to-text](web/README.md#keyboard-to-text), using
-the same engine through WebAssembly. Open `text.html` in the built static site,
-click **Start**, and hold typing keys in the focused input area. Tokens follow
-entry order into the bank. Every occurrence start appends a character, including
-spaces; occurrence ends never erase text. Keyboard auto-repeat is ignored.
-Leaving the input area stops playback and clears held/latched state.
-
-For Python, `TokenArpeggiator` in `arpeg.engine` accepts `press(at, identity,
-rank, value)`, `release(at, identity)`, and `advance(through)` with exact beat
-times and string values. Output occurrences carry source and occurrence IDs,
-start/end kind, beat, and the original string. Adapters for other payloads
-specialize `Arpeggiator`; the scheduler never interprets their contents. Drain
-`engine.ports.take_events()` regularly to consume bounded decision notifications.
-
-The readable Python live engine is [arpeg/live.py](arpeg/live.py).
-`LiveArpeggiator` accepts a uFor profile and provides `note_on`, `note_off`,
-`advance`, `clear`, and `stop` methods with exact beat times. Its behavior is
-covered in [test/test_live.py](test/test_live.py) and the shared
-[live traces](conformance/live-classic.json). The standalone executable uses the Rust
-engine, so Python is not required when playing from MIDI ports.
+Start with [up.toml](conformance/up.toml) and edit its `[body]` table.
+The same presets work in the Python and Rust hosts. See
+[preset headers](#preset-header-defaults) for naming rules,
+[marked samples](doc/marked-samples.md) for audio regions and
+[keyboard-to-text](web/README.md#keyboard-to-text) for non-musical input.
 
 Grid and Euclidean rhythms support preset swing in Python and Rust/WebAssembly:
 
@@ -592,9 +575,10 @@ The limited file renderer rejects these live features.
 
 Each lane retains its 4,096-decision buffer; merged decisions are bounded by
 16 lanes. The MIDI player reserves all owned releases in its shared 4,096-note
-notification buffer. A strum that would exceed 4,096 queued attacks fails before
-queuing the new group. See [the playable preset](conformance/strummed-lanes.toml)
-and [shared exact traces](conformance/strums-lanes.toml).
+notification buffer. Each live lane accepts at most 4,096 held inputs and
+4,096 latched entries, including duplicates. Octave expansion is limited to
+65,536 entries. Strums and repeats share a limit of 4,096 pending attacks.
+See [the playable preset](conformance/strummed-lanes.toml).
 
 [Shuffle selection](conformance/shuffle.toml) visits every note once per cycle.
 `selection = { kind = "shuffle" }` shuffles again each cycle; `mode = "once"`
@@ -673,37 +657,18 @@ adjacent source regions share a continuous cursor run. Source-rate identity and
 reordered playback have one-second WAV regressions on both sampler backends.
 See [marked-sample playback](doc/marked-samples.md) for the playback contract.
 
-The standalone `arpeg` executable validates supported profiles, renders
-single-track metrical MIDI files containing note and tempo events, and plays
-classic or recorded-history arpeggios through middy/libremidi on Linux, Windows,
-and macOS.
-The Rust executable runs middy's native MIDI clients in worker processes with
-a five-second deadline per request. The Python `arpeg-python` host runs the
-reference engines with the same presets and also isolates its MIDI clients
-by default. Python's `--no-isolated` selects in-process operation. Both
-hosts read MIDI channel 1 and output on the configured lane channels (channel 1
-by default). The default clock uses internal BPM; both
-hosts also accept external MIDI Clock and transport. They timestamp packets
-as the host callback admits them to the shared queue. Each poll advances only
-through the time sampled with that poll's queued packets. Note and clock input
-therefore follow queue admission order across connections. A fragmented message
-uses the time of its completing packet. Hosts poll every millisecond and send
-events immediately when due. Isolation adds transport
-overhead; both hosts disable backend timestamp capture and do not schedule
-future native output timestamps. The prior macOS virtual checks used meedee.
-Middy delivery, cleanup, and timing still need native qualification.
+## MIDI hosts
 
-Published releases build native ZIP downloads for Apple Silicon and Intel Macs,
-Windows x64, and Linux x64. Once every native and WebAssembly check passes, the
-workflow attaches the executables, sample profiles, and SHA-256 checksums to the
-release. See [standalone download instructions](packaging/README-NATIVE.md).
-Before publishing, manually run **Release builds and tests** on the intended
-release tag to check the same matrix and inspect the artifacts. The manual run
-uploads Actions artifacts. Release attachments require a publication event.
+The Rust player can also validate profiles and render single-track metrical
+MIDI files containing note and tempo events. Both native hosts read channel 1
+and send to each lane’s configured channel, defaulting to 1. They isolate
+MIDI clients in worker processes by default. Rust sets a five-second deadline
+per request.
 
-[Performance verification](doc/performance.md) records repeatable synthetic
-timing/load probes, dense-capture cleanup regressions, and remaining device-host
-limits. These checks do not establish physical MIDI or synth latency.
+Notes and clock packets share one queue. Hosts poll every millisecond,
+timestamp packets on admission, and send due events immediately. A fragmented
+message takes the time of its completing packet. For timing probes and
+hardware limitations see [performance checks](doc/performance.md).
 
 Python MIDI port access requires the `midi` extra. The default package installs
 the pure reference engines without middy. The `midi` extra supplies middy
@@ -770,9 +735,9 @@ policy. Blank console lines are ignored. EOF and `quit` stop after earlier
 queued commands. A console read or UTF-8 error stops playback with a diagnostic
 and attempts owned-note cleanup. Callbacks never wait for queue space.
 
-These limits bound payload retained by arpeg, plus one packet being processed
-and one partial SysEx per input. Middy additionally maintains bounded receive
-queues per connection; operating-system and driver buffers are separate.
+These limits cover queued input only. Allow separately for a packet in
+progress, one partial SysEx per input, captured phrases, and middy and
+driver buffers.
 
 ### Output bandwidth
 
@@ -943,179 +908,21 @@ with the fresh expression before note-on. Submit returned step controls after
 realization so they publish at the next step. Ordinary `advance` uses the same path
 without new samples. Python snapshots also preserve an unrealized batch.
 
-### Envelfo control ports
+### Live controls
 
-Live MIDI expression has one declared source per lane. For example:
+Try the [control preset](conformance/envelfo-ports.toml). While playing,
+enter `gate 1/2` to shorten notes, `density 2/3` to skip some hits,
+`selection_offset 1` to shift by one rank, or `transposition -12` to
+move down an octave. Fractional density requires a preset seed.
 
-```toml
-[body.expression]
-source = "current"
-lanes = { breath = "envelfo", bend = "recorded" }
-```
+The last value for each control applies at the next unprocessed step.
+Sounding notes and queued repeats retain their original settings. Pause
+keeps queued changes. Start and position seeks discard them.
 
-Unspecified lanes inherit `source`; each override accepts `current`, `recorded`,
-or `envelfo`. Recorded lanes require a history or phrase bank and the existing
-`timing = "fit", gaps = "carry"` playback policy. Held and latched banks support
-current and Envelfo lanes. Received MIDI remains captured regardless of ownership.
-
-Envelfo samples reach the sounding note immediately. Breath and channel pressure
-use exact values from 0 to 1; bend uses normalized wheel position from -1 to 1,
-with 0 at center. The synth sets the bend interval. Values round to the nearest
-MIDI integer, with ties upward. There is no interpolation or source mixing.
-Samples during rests or pauses are held for the next onset; an unsampled lane
-has no invented initial value. Current/Envelfo entry values precede the recorded
-entry bundle and note-on, preserving recorded event order. Envelfo samples are
-not added to the received MIDI recording. Python snapshots retain exact samples.
-
-Use [envelfo-expression](conformance/envelfo-expression.toml) with either native
-host and enter `breath 1/2`, `bend -1/4`, or `pressure 1`. Python uses
-`ArpeggiatorControl` with those port names; WebAssembly uses `control(time, port,
-value)`. These expression controls belong to the MIDI player; the pure step
-engines and limited file renderer reject them.
-
-Live selection offset chooses another identified note from the current bank,
-including that note's velocity and recorded expression:
-
-```toml
-[body.selection_offset]
-ranks = 1
-boundary = "wrap"
-```
-
-Ranks count upward by source pitch, using source identity to break equal-pitch
-ties, regardless of the selector's own order. With C–E–G, +1 maps C to E,
-E to G, and G to C. The selector continues from its original choices, so offset
-changes preserve ascending, shuffled, and random progression. `ranks` defaults
-to 0 and accepts signed 64-bit whole numbers. `boundary` defaults to `wrap`;
-`rest` skips targets outside the bank while advancing the selector. An empty
-bank emits rest. A single-note bank wraps to itself; rest requires rank zero.
-Index-pattern rests are resolved before applying this offset, and density
-rejections do not advance selection. Transposition applies after choosing the
-target. Rhythm timing, sounding gestures, and repeated groups remain unchanged.
-
-Enter `selection_offset -1` during live playback, or send `selection_offset`
-through the Python, Rust, or WebAssembly control API. It publishes at the next
-step, with the same latest-value, pause, and seek rules as transposition. Python
-snapshots preserve the original selector cursor and the effective and queued
-offsets. Nonzero preset offsets require live playback rather than file rendering.
-
-Live transposition changes the selected note's MIDI pitch without changing its
-source identity, selection order, or recorded controller values. Configure it
-in the preset:
-
-```toml
-[body.transposition]
-semitones = 12
-boundary = "drop"
-```
-
-`semitones` defaults to 0. `boundary` defaults to `drop`: an out-of-range
-selection advances the order and emits rest. `fold` moves an out-of-range pitch
-by the fewest octaves needed to reach MIDI 0–127, leaving in-range pitches alone.
-`error` reports an invalid selected pitch; API hosts should stop playback on
-that error to release their last delivered note. Native hosts do this on exit.
-No policy clamps pitches. Whole signed 64-bit semitone offsets are supported;
-fractional offsets are rejected. Nonzero preset transposition requires live
-playback rather than the limited file renderer.
-
-Enter `transposition -12` during live playback, or send the `transposition`
-control port from Python, Rust, or WebAssembly. The latest value takes effect
-at the next step. Sounding notes and pending repeats retain the pitch realized
-for their original step. Pause retains pending controls; Start and position
-seeks cancel them, retaining the last published value.
-
-Live held, latched, history, and phrase engines accept two scalar input ports:
-
-- `gate`: a nonnegative exact gate fraction. Values above 1 allow overlap.
-- `density`: hit probability between 0 and 1. It starts at the preset's
-  probability and replaces it when changed. Fractional density requires an
-  explicit preset seed and uses the existing probability draw counter.
-
-Changes publish at the next unprocessed step, including a control delivered
-before that step at the same time. The latest queued value per port wins.
-Sounding notes, fitted gestures, tied gates, and pending repeat groups keep their
-realized parameters. A pause retains queued controls; Start or song-position
-relocation cancels them. Density rejections leave note selection unchanged.
-
-Use [envelfo-ports](conformance/envelfo-ports.toml) in either native MIDI host and
-enter `gate 1/2` or `density 2/3`. The preset includes the required seed.
-For a Python host:
-
-```python
-from ufor.arpeggiator_ports import ArpeggiatorControl
-
-control = ArpeggiatorControl.model_validate({"port": "density", "value": "2/3"})
-messages = player.control(now_ns, control)
-messages.extend(player.advance(now_ns))
-batch = player.take_events()
-for event in batch.events:
-    print(event.at, event.port, event.index, event.revision)
-```
-
-Rust accepts `player.control(now_us, InputPort::Density, value)` and returns the
-same MIDI output plus a separate `take_events()` batch. Both pure event engines
-also expose controls and their `ports` state. Python snapshots preserve effective
-values, queued controls, undrained events, and probability counters.
-
-Every opportunity produces `step`, then `hit` when a source note was admitted or
-`rest` otherwise. Ties produce only `step`; repeats share one `hit`. Events carry
-exact beat time, rhythm index, and bank revision. They describe source admission;
-a MIDI destination may subsequently hand off an older output note.
-
-History and phrase banks emit `capture_ready` when a step publishes a changed,
-nonempty bank, before `step` and its outcome. The event carries the publication's
-beat, step index, and bank revision. Several captures published together emit one
-notification. Replacement, overdub, and undo can notify; unfinished recording,
-unchanged banks, and empty banks do not. Readiness is independent of density:
-even a rejected hit can publish usable captured material. Route this event to a
-Envelfo that should restart when a new bank becomes eligible.
-
-`cycle` marks the first step of an authored rhythm loop, including the first
-loop. Euclidean loops contain `steps` opportunities; custom patterns loop after
-their final cell, using the cells' exact durations. Plain grids emit no cycle
-event. Rotation moves Euclidean hits without moving the cycle boundary. Empty
-banks, rests, ties, density rejection, and chord edits preserve rhythm phase.
-Pause preserves phase; Start and seeks relocate it without replaying crossed
-boundaries. Each cycle event carries its step's beat, index, and bank revision,
-before `step` and its outcome. This describes rhythm loops independently of note
-selector traversal. Hosts can use it to restart a Envelfo once per rhythm loop.
-
-The MIDI player's batch also has `notes`: realized `note_start` and `note_end`
-notifications with exact beat `at`, player-local `occurrence`, source identity
-`source`, delivered `key`, and attack/release `velocity`. Held/latched sources
-use `input:ID`; captured sources use `CAPTURE:NOTE`. Repeated attacks and pitches
-have distinct occurrences; each end retains its start's identity. Handoffs emit
-old end before new start. Zero gates emit start then end at the same beat.
-Pause, clear, empty-bank release, and seeks close owned occurrences once; stale
-scheduled releases produce no duplicate notification. A note end reports a MIDI
-release, rather than the end of a synth's audible tail. Pure engines leave this
-list empty. Python snapshots retain sounding and undrained lifecycle state.
-
-Each list holds at most 4096 events. A delivered start reserves a slot for its
-end. If `notes` fills, new output attacks and their gestures are suppressed while
-owned releases continue; draining permits future attacks without replaying
-skipped ones. `batch.exhausted` reports either list's exhaustion. Drain both
-lists using the same `take_events()` call. This describes returned MIDI output;
-it does not confirm delivery to hardware or reconcile a restored synth.
-
-The host samples its Envelfo before the target step and routes collected events
-to other Envelfos. Convert sampled scalar values to explicit rational values;
-there is no hidden float rounding or embedded Envelfo graph evaluator. Feedback
-needs an explicit delay of at least one scheduling quantum and a bounded host
-event budget.
-
-Drain after each operation. The output buffer holds 4096 events and reserves two
-slots before admitting a step, plus one for each `capture_ready` or `cycle`.
-Notifications, step, and outcome are admitted together. When this decision list
-fills, new step admissions and their notifications stop while due
-releases and already realized repeats continue. `batch.exhausted` reports the
-condition; draining permits future steps without replaying skipped attacks.
-Skipped notifications are not replayed; subsequent steps still report the bank
-revision. Native MIDI hosts drain automatically and print a diagnostic on exhaustion.
-[Shared traces](conformance/ports.toml) cover selection offsets, target expression,
-transposition, folding, gate edits,
-density and seeded decisions, ties, repeats, captured material, pause, seeks,
-and polling parity.
+For expression ownership and timing, see the [enveLFO guide](doc/envelfo.md).
+Hosts should drain `take_events()` after each operation and check
+`exhausted` for skipped events. See the [Python player API](arpeg/midi.py)
+and [WebAssembly API](crates/arpeg-wasm/README.md).
 
 ### Preset header defaults
 

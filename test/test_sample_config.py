@@ -1,4 +1,6 @@
 from fractions import Fraction
+from pathlib import Path
+from tomllib import loads
 from typing import TYPE_CHECKING
 
 from ufor.arpeggiator import Grid, Strum
@@ -18,3 +20,7 @@ class ExampleSettings(EngineSettings, frozen=True):
 
 def test_sample_config(sample_config_regression: "SampleConfigRegression") -> None:
     sample_config_regression(ExampleSettings)
+    sample = EngineSettings.model_validate(
+        loads(Path("doc/sample-config.toml").read_text())
+    )
+    assert sample.model_dump() == ExampleSettings(seed=0).model_dump()
