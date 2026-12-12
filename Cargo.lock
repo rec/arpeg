@@ -30,6 +30,7 @@ dependencies = [
  "arpeg-core",
  "ctrlc",
  "middy",
+ "middy-pitch",
  "midly",
  "num-rational",
  "toml",
@@ -284,7 +285,15 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 [[package]]
 name = "middy"
 version = "0.2.0"
-source = "git+https://github.com/rec/middy?branch=main#145a4808b4829782f260ed5afced53793f6a030f"
+source = "git+https://github.com/rec/middy?branch=main#a184f4aef7daf22b7089f2af9ea84eb40462c7c2"
+dependencies = [
+ "middy-pitch",
+]
+
+[[package]]
+name = "middy-pitch"
+version = "0.1.0"
+source = "git+https://github.com/rec/middy?branch=main#a184f4aef7daf22b7089f2af9ea84eb40462c7c2"
 
 [[package]]
 name = "midly"
