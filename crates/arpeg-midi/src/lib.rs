@@ -109,13 +109,7 @@ pub fn parse_profile(text: &str, path: Option<&Path>) -> Result<Profile, String>
             .and_then(|s| s.to_str())
             .ok_or("profile requires a UTF-8 filename stem")?,
     };
-    if name.is_empty()
-        || name != name.trim()
-        || name.contains([':', '#', '/'])
-        || name.contains(".*")
-    {
-        return Err("invalid profile name".into());
-    }
+    validate_name(name)?;
     if score
         .get("title")
         .and_then(toml::Value::as_str)
@@ -142,6 +136,21 @@ pub fn parse_profile(text: &str, path: Option<&Path>) -> Result<Profile, String>
         .get("body")
         .and_then(toml::Value::as_table)
         .ok_or("profile requires a body")?;
+    parse_body(name, body)
+}
+
+fn validate_name(name: &str) -> Result<(), String> {
+    if name.is_empty()
+        || name != name.trim()
+        || name.contains([':', '#', '/'])
+        || name.contains(".*")
+    {
+        return Err("invalid profile name".into());
+    }
+    Ok(())
+}
+
+fn parse_body(name: &str, body: &toml::Table) -> Result<Profile, String> {
     if body.keys().any(|key| {
         ![
             "bank",
@@ -170,11 +179,448 @@ pub fn parse_profile(text: &str, path: Option<&Path>) -> Result<Profile, String>
     }) {
         return Err("profile contains an unsupported body field".into());
     }
-    enum ParsedBank {
-        Classic(Bank),
-        Captured(CaptureMode),
+    let bank = parse_bank(body.get("bank"))?;
+    let retrigger = match body.get("retrigger") {
+        None => Retrigger::OnEmpty,
+        Some(value) if value.as_str() == Some("on_empty") => Retrigger::OnEmpty,
+        Some(value) if value.as_str() == Some("bank_edit") => Retrigger::BankEdit,
+        _ => return Err("unsupported retrigger policy".into()),
+    };
+    let expression = match body.get("expression") {
+        Some(value) => Some(value.as_table().ok_or("expression must be a table")?),
+        None => None,
+    };
+    match &bank {
+        ParsedBank::Classic(_) => {
+            if let Some(expression) = expression {
+                if expression
+                    .keys()
+                    .any(|key| !["source", "timing", "gaps", "lanes"].contains(&key.as_str()))
+                    || expression
+                        .get("source")
+                        .is_some_and(|value| value.as_str() != Some("current"))
+                    || expression
+                        .get("timing")
+                        .is_some_and(|value| value.as_str() != Some("original"))
+                    || expression
+                        .get("gaps")
+                        .is_some_and(|value| value.as_str() != Some("omit"))
+                {
+                    return Err("unsupported expression policy".into());
+                }
+            }
+        }
+        ParsedBank::Captured(_) => {
+            let expression =
+                expression.ok_or("captured playback requires recorded, fit, carry expression")?;
+            if expression
+                .keys()
+                .any(|key| !["source", "timing", "gaps", "lanes"].contains(&key.as_str()))
+                || !matches!(
+                    expression.get("source").and_then(toml::Value::as_str),
+                    Some("recorded" | "current")
+                )
+                || expression.get("timing").and_then(toml::Value::as_str) != Some("fit")
+                || expression.get("gaps").and_then(toml::Value::as_str) != Some("carry")
+            {
+                return Err(
+                    "captured playback requires recorded or current, fit, carry expression".into(),
+                );
+            }
+        }
     }
-    let bank = match body.get("bank") {
+    let selection = parse_selection(body.get("selection"))?;
+    let default_source = if expression
+        .and_then(|e| e.get("source"))
+        .and_then(toml::Value::as_str)
+        == Some("recorded")
+    {
+        Source::Recorded
+    } else {
+        Source::Current
+    };
+    let mut expression_sources = [Lane::Breath, Lane::Bend, Lane::Pressure]
+        .into_iter()
+        .map(|l| (l, default_source))
+        .collect::<BTreeMap<_, _>>();
+    if let Some(lanes) = expression.and_then(|e| e.get("lanes")) {
+        for (name, value) in lanes.as_table().ok_or("expression lanes must be a table")? {
+            let lane = match name.as_str() {
+                "breath" => Lane::Breath,
+                "bend" => Lane::Bend,
+                "pressure" => Lane::Pressure,
+                _ => return Err("unsupported expression lane".into()),
+            };
+            let source = match value.as_str() {
+                Some("current") => Source::Current,
+                Some("recorded") => Source::Recorded,
+                Some("envelfo") => Source::Envelfo,
+                _ => {
+                    return Err(
+                        "expression lane source must be current, recorded, or envelfo".into(),
+                    );
+                }
+            };
+            if matches!(bank, ParsedBank::Classic(_)) && source == Source::Recorded {
+                return Err("held and latched banks cannot provide recorded expression".into());
+            }
+            expression_sources.insert(lane, source);
+        }
+    }
+    let patterns = parse_patterns(body.get("patterns"))?;
+    let rhythm = parse_rhythm(body)?;
+    let gate = parse_gate(body)?;
+    let probability = match body.get("probability") {
+        None => Beat::from_integer(1),
+        Some(toml::Value::String(value)) => parse_ratio(value)?,
+        Some(toml::Value::Integer(value)) => Beat::from_integer(*value),
+        _ => return Err("probability must be an exact rational".into()),
+    };
+    let seed = body
+        .get("seed")
+        .map(|value| value.as_integer().ok_or("seed must be an integer"))
+        .transpose()?;
+    let chance = Chance {
+        probability,
+        seed,
+        name: name.to_owned(),
+    };
+    chance.validate().map_err(str::to_owned)?;
+    if matches!(&selection, Selection::Walk(walk) if walk.moves.len() > 1) && seed.is_none() {
+        return Err("weighted walk requires an explicit seed".into());
+    }
+    if matches!(selection, Selection::Shuffle { .. }) && seed.is_none() {
+        return Err("shuffle requires an explicit seed".into());
+    }
+    if matches!(selection, Selection::Choice { .. }) && seed.is_none() {
+        return Err("choice requires an explicit seed".into());
+    }
+    if matches!(selection, Selection::Transition(_)) && seed.is_none() {
+        return Err("transition requires an explicit seed".into());
+    }
+    if matches!(selection, Selection::IntervalEnvelope(_)) && seed.is_none() {
+        return Err("interval envelope requires an explicit seed".into());
+    }
+    let (transposition, pitch_boundary) = match body.get("transposition") {
+        None => (0, PitchBoundary::Drop),
+        Some(value) => {
+            let table = value.as_table().ok_or("transposition must be a table")?;
+            if table
+                .keys()
+                .any(|k| !["semitones", "boundary"].contains(&k.as_str()))
+            {
+                return Err("unsupported transposition field".into());
+            }
+            let semitones = match table.get("semitones") {
+                None => 0,
+                Some(value) => value
+                    .as_integer()
+                    .ok_or("transposition requires whole semitones")?,
+            };
+            let boundary = match table.get("boundary") {
+                None => PitchBoundary::Drop,
+                Some(value) => match value.as_str() {
+                    Some("drop") => PitchBoundary::Drop,
+                    Some("fold") => PitchBoundary::Fold,
+                    Some("error") => PitchBoundary::Error,
+                    _ => return Err("transposition boundary must be drop, fold, or error".into()),
+                },
+            };
+            (semitones, boundary)
+        }
+    };
+    let (selection_offset, offset_rest_outside) = match body.get("selection_offset") {
+        None => (0, false),
+        Some(value) => {
+            let table = value.as_table().ok_or("selection offset must be a table")?;
+            if table
+                .keys()
+                .any(|k| !["ranks", "boundary"].contains(&k.as_str()))
+            {
+                return Err("unsupported selection offset field".into());
+            }
+            let ranks = match table.get("ranks") {
+                None => 0,
+                Some(value) => value
+                    .as_integer()
+                    .ok_or("selection offset requires whole ranks")?,
+            };
+            let rest = match table.get("boundary") {
+                None => false,
+                Some(value) => match value.as_str() {
+                    Some("wrap") => false,
+                    Some("rest") => true,
+                    _ => return Err("selection offset boundary must be wrap or rest".into()),
+                },
+            };
+            (ranks, rest)
+        }
+    };
+    let octaves = match body.get("octaves") {
+        None => Octaves::default(),
+        Some(value) => {
+            let table = value.as_table().ok_or("octaves must be a table")?;
+            if table
+                .keys()
+                .any(|k| !["offsets", "traversal"].contains(&k.as_str()))
+            {
+                return Err("unsupported octaves field".into());
+            }
+            let offsets = match table.get("offsets") {
+                None => vec![0],
+                Some(value) => value
+                    .as_array()
+                    .ok_or("octave offsets must be an integer list")?
+                    .iter()
+                    .map(|v| {
+                        v.as_integer()
+                            .ok_or("octave offsets must be signed integers")
+                    })
+                    .collect::<Result<Vec<_>, _>>()?,
+            };
+            if offsets.is_empty() {
+                return Err("octave offsets must not be empty".into());
+            }
+            let traversal = match table.get("traversal") {
+                None => Traversal::NotesFirst,
+                Some(value) => match value.as_str() {
+                    Some("notes_first") => Traversal::NotesFirst,
+                    Some("octaves_first") => Traversal::OctavesFirst,
+                    _ => return Err("octave traversal must be notes_first or octaves_first".into()),
+                },
+            };
+            Octaves { offsets, traversal }
+        }
+    };
+    let voicing = match body.get("voicing") {
+        None => Vec::new(),
+        Some(value) => {
+            let shifts = value.as_array().ok_or("voicing must be an integer list")?;
+            if shifts.is_empty() {
+                return Err("voicing must not be empty".into());
+            }
+            shifts
+                .iter()
+                .map(|v| {
+                    v.as_integer()
+                        .ok_or("voicing offsets must be signed integers")
+                })
+                .collect::<Result<Vec<_>, _>>()?
+        }
+    };
+    let inversion = match body.get("inversion") {
+        None => 0,
+        Some(v) => v.as_integer().ok_or("inversion must be a signed integer")?,
+    };
+    let scale = body.get("scale").map(tuning::scale).transpose()?;
+    let tuning = body.get("tuning").map(tuning::prepare).transpose()?;
+    let bend_range = if body.contains_key("bend_range") {
+        Some(tuning::number(body, "bend_range", 0.0)?)
+    } else {
+        None
+    };
+    if tuning.is_some() != bend_range.is_some() || bend_range.is_some_and(|v| v <= 0.0) {
+        return Err("tuning requires a positive explicit bend_range".into());
+    }
+    let register_limits = match body.get("register_limits") {
+        None => None,
+        Some(value) => {
+            let table = value.as_table().ok_or("register_limits must be a table")?;
+            if table
+                .keys()
+                .any(|k| !["low", "high", "boundary"].contains(&k.as_str()))
+            {
+                return Err("unsupported register_limits field".into());
+            }
+            let bound = |name: &str, default: u8| -> Result<u8, String> {
+                match table.get(name) {
+                    None => Ok(default),
+                    Some(value) => value
+                        .as_integer()
+                        .filter(|v| (0..=127).contains(v))
+                        .map(|v| v as u8)
+                        .ok_or_else(|| format!("register {name} must be a MIDI note number 0–127")),
+                }
+            };
+            let boundary = match table.get("boundary") {
+                None => PitchBoundary::Drop,
+                Some(value) => match value.as_str() {
+                    Some("drop") => PitchBoundary::Drop,
+                    Some("fold") => PitchBoundary::Fold,
+                    Some("error") => PitchBoundary::Error,
+                    _ => return Err("register boundary must be drop, fold, or error".into()),
+                },
+            };
+            Some(
+                PitchRegister::new(bound("low", 0)?, bound("high", 127)?, boundary)
+                    .map_err(str::to_owned)?,
+            )
+        }
+    };
+    if tuning.as_ref().is_some_and(|t| t.period.is_none())
+        && (inversion != 0
+            || voicing.iter().any(|v| *v != 0)
+            || octaves.offsets.iter().any(|v| *v != 0)
+            || register_limits.map_or(pitch_boundary == PitchBoundary::Fold, |r| r.folding()))
+    {
+        return Err("finite tunings cannot use period-based transforms or folding".into());
+    }
+    let channel = match body.get("channel") {
+        None => 0,
+        Some(v) => {
+            v.as_integer()
+                .filter(|v| (1..=16).contains(v))
+                .ok_or("channel must be an integer from 1 to 16")? as u8
+                - 1
+        }
+    };
+    let strum_spacing = body
+        .get("strum")
+        .map(|v| {
+            let table = v.as_table().ok_or("strum must be a table")?;
+            if table.len() != 1 {
+                return Err("strum requires only spacing".to_owned());
+            }
+            let spacing = parse_beat_duration(table.get("spacing"))?;
+            if spacing <= Beat::from_integer(0) {
+                return Err("strum spacing must be positive".into());
+            }
+            Ok(spacing)
+        })
+        .transpose()?;
+    if strum_spacing.is_some()
+        && !matches!(
+            selection,
+            Selection::Ascending
+                | Selection::Descending
+                | Selection::Played
+                | Selection::ReversePlayed
+        )
+    {
+        return Err("strums require classic selection".into());
+    }
+    let mut lanes = Vec::new();
+    if let Some(value) = body.get("lanes") {
+        let table = value.as_table().ok_or("lanes must be a table")?;
+        if table.is_empty() || table.len() > 15 {
+            return Err("lanes require 1..15 additional lanes".into());
+        }
+        let mut channels = vec![channel];
+        let mut named_lanes: Vec<_> = table.iter().collect();
+        named_lanes.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
+        for (lane, value) in named_lanes {
+            let child = value.as_table().ok_or("lane must be a profile body")?;
+            if lane.is_empty() || child.contains_key("lanes") {
+                return Err("lane names must be nonempty and lanes cannot nest".into());
+            }
+            let child_name = format!("{name}.{lane}");
+            validate_name(&child_name)?;
+            let Profile::Classic(child) = parse_body(&child_name, child)? else {
+                return Err("multiple lanes require held or latched banks".into());
+            };
+            if channels.contains(&child.channel) {
+                return Err("each lane requires a distinct MIDI channel".into());
+            }
+            channels.push(child.channel);
+            lanes.push(child);
+        }
+    }
+    Ok(match bank {
+        ParsedBank::Classic(bank) => Profile::Classic(HeldProfile {
+            channel,
+            strum_spacing,
+            lanes,
+            inversion,
+            voicing,
+            register_limits,
+            scale,
+            tuning,
+            bend_range,
+            octaves,
+            expression_sources,
+            selection_offset,
+            offset_rest_outside,
+            transposition,
+            pitch_boundary,
+            chance,
+            bank,
+            selection,
+            rhythm,
+            gate,
+            patterns,
+            retrigger,
+        }),
+        ParsedBank::Captured(mode) => {
+            if strum_spacing.is_some() || !lanes.is_empty() {
+                return Err("strums and multiple lanes require held or latched banks".into());
+            }
+            if !voicing.is_empty() {
+                return Err("voicing requires a held or latched bank".into());
+            }
+            if inversion != 0 {
+                return Err("inversion requires a held or latched bank".into());
+            }
+            if matches!(selection, Selection::Choice { .. }) {
+                return Err("choice selection currently requires a held or latched bank".into());
+            }
+            if matches!(selection, Selection::Shuffle { .. }) {
+                return Err("shuffle selection currently requires a held or latched bank".into());
+            }
+            if matches!(selection, Selection::InsideOut | Selection::OutsideIn) {
+                return Err(
+                    "center/edge selection currently requires a held or latched bank".into(),
+                );
+            }
+            if matches!(selection, Selection::Alternating { .. }) {
+                return Err("alternating currently requires a held or latched bank".into());
+            }
+            if matches!(selection, Selection::Walk(_)) {
+                return Err("walk currently requires a held or latched bank".into());
+            }
+            if chance.probability != Beat::from_integer(1) {
+                return Err("probability currently requires a held or latched bank".into());
+            }
+            let Rhythm::Grid {
+                step,
+                swing,
+                groove,
+            } = rhythm
+            else {
+                return Err("captured playback currently requires grid rhythm".into());
+            };
+            Profile::Captured(CapturedProfile {
+                channel,
+                register_limits,
+                scale,
+                tuning,
+                bend_range,
+                octaves,
+                expression_sources,
+                selection_offset,
+                offset_rest_outside,
+                transposition,
+                pitch_boundary,
+                chance,
+                mode,
+                selection,
+                step,
+                swing,
+                groove,
+                gate,
+                patterns,
+                retrigger,
+            })
+        }
+    })
+}
+
+enum ParsedBank {
+    Classic(Bank),
+    Captured(CaptureMode),
+}
+
+fn parse_bank(value: Option<&toml::Value>) -> Result<ParsedBank, String> {
+    let bank = match value {
         None => ParsedBank::Classic(Bank::Held),
         Some(value) => {
             let bank = value.as_table().ok_or("bank must be a table")?;
@@ -238,56 +684,11 @@ pub fn parse_profile(text: &str, path: Option<&Path>) -> Result<Profile, String>
             }
         }
     };
-    let retrigger = match body.get("retrigger") {
-        None => Retrigger::OnEmpty,
-        Some(value) if value.as_str() == Some("on_empty") => Retrigger::OnEmpty,
-        Some(value) if value.as_str() == Some("bank_edit") => Retrigger::BankEdit,
-        _ => return Err("unsupported retrigger policy".into()),
-    };
-    let expression = match body.get("expression") {
-        Some(value) => Some(value.as_table().ok_or("expression must be a table")?),
-        None => None,
-    };
-    match &bank {
-        ParsedBank::Classic(_) => {
-            if let Some(expression) = expression {
-                if expression
-                    .keys()
-                    .any(|key| !["source", "timing", "gaps", "lanes"].contains(&key.as_str()))
-                    || expression
-                        .get("source")
-                        .is_some_and(|value| value.as_str() != Some("current"))
-                    || expression
-                        .get("timing")
-                        .is_some_and(|value| value.as_str() != Some("original"))
-                    || expression
-                        .get("gaps")
-                        .is_some_and(|value| value.as_str() != Some("omit"))
-                {
-                    return Err("unsupported expression policy".into());
-                }
-            }
-        }
-        ParsedBank::Captured(_) => {
-            let expression =
-                expression.ok_or("captured playback requires recorded, fit, carry expression")?;
-            if expression
-                .keys()
-                .any(|key| !["source", "timing", "gaps", "lanes"].contains(&key.as_str()))
-                || !matches!(
-                    expression.get("source").and_then(toml::Value::as_str),
-                    Some("recorded" | "current")
-                )
-                || expression.get("timing").and_then(toml::Value::as_str) != Some("fit")
-                || expression.get("gaps").and_then(toml::Value::as_str) != Some("carry")
-            {
-                return Err(
-                    "captured playback requires recorded or current, fit, carry expression".into(),
-                );
-            }
-        }
-    }
-    let selection = match body.get("selection") {
+    Ok(bank)
+}
+
+fn parse_selection(value: Option<&toml::Value>) -> Result<Selection, String> {
+    let selection = match value {
         Some(value) => Some(value.as_table().ok_or("selection must be a table")?),
         None => None,
     };
@@ -690,391 +1091,7 @@ pub fn parse_profile(text: &str, path: Option<&Path>) -> Result<Profile, String>
         }
         _ => return Err("unsupported note selection".into()),
     };
-    let default_source = if expression
-        .and_then(|e| e.get("source"))
-        .and_then(toml::Value::as_str)
-        == Some("recorded")
-    {
-        Source::Recorded
-    } else {
-        Source::Current
-    };
-    let mut expression_sources = [Lane::Breath, Lane::Bend, Lane::Pressure]
-        .into_iter()
-        .map(|l| (l, default_source))
-        .collect::<BTreeMap<_, _>>();
-    if let Some(lanes) = expression.and_then(|e| e.get("lanes")) {
-        for (name, value) in lanes.as_table().ok_or("expression lanes must be a table")? {
-            let lane = match name.as_str() {
-                "breath" => Lane::Breath,
-                "bend" => Lane::Bend,
-                "pressure" => Lane::Pressure,
-                _ => return Err("unsupported expression lane".into()),
-            };
-            let source = match value.as_str() {
-                Some("current") => Source::Current,
-                Some("recorded") => Source::Recorded,
-                Some("envelfo") => Source::Envelfo,
-                _ => {
-                    return Err(
-                        "expression lane source must be current, recorded, or envelfo".into(),
-                    );
-                }
-            };
-            if matches!(bank, ParsedBank::Classic(_)) && source == Source::Recorded {
-                return Err("held and latched banks cannot provide recorded expression".into());
-            }
-            expression_sources.insert(lane, source);
-        }
-    }
-    let patterns = parse_patterns(body.get("patterns"))?;
-    let rhythm = parse_rhythm(body)?;
-    let gate = parse_gate(body)?;
-    let probability = match body.get("probability") {
-        None => Beat::from_integer(1),
-        Some(toml::Value::String(value)) => parse_ratio(value)?,
-        Some(toml::Value::Integer(value)) => Beat::from_integer(*value),
-        _ => return Err("probability must be an exact rational".into()),
-    };
-    let seed = body
-        .get("seed")
-        .map(|value| value.as_integer().ok_or("seed must be an integer"))
-        .transpose()?;
-    let chance = Chance {
-        probability,
-        seed,
-        name: name.to_owned(),
-    };
-    chance.validate().map_err(str::to_owned)?;
-    if matches!(&selection, Selection::Walk(walk) if walk.moves.len() > 1) && seed.is_none() {
-        return Err("weighted walk requires an explicit seed".into());
-    }
-    if matches!(selection, Selection::Shuffle { .. }) && seed.is_none() {
-        return Err("shuffle requires an explicit seed".into());
-    }
-    if matches!(selection, Selection::Choice { .. }) && seed.is_none() {
-        return Err("choice requires an explicit seed".into());
-    }
-    if matches!(selection, Selection::Transition(_)) && seed.is_none() {
-        return Err("transition requires an explicit seed".into());
-    }
-    if matches!(selection, Selection::IntervalEnvelope(_)) && seed.is_none() {
-        return Err("interval envelope requires an explicit seed".into());
-    }
-    let (transposition, pitch_boundary) = match body.get("transposition") {
-        None => (0, PitchBoundary::Drop),
-        Some(value) => {
-            let table = value.as_table().ok_or("transposition must be a table")?;
-            if table
-                .keys()
-                .any(|k| !["semitones", "boundary"].contains(&k.as_str()))
-            {
-                return Err("unsupported transposition field".into());
-            }
-            let semitones = match table.get("semitones") {
-                None => 0,
-                Some(value) => value
-                    .as_integer()
-                    .ok_or("transposition requires whole semitones")?,
-            };
-            let boundary = match table.get("boundary") {
-                None => PitchBoundary::Drop,
-                Some(value) => match value.as_str() {
-                    Some("drop") => PitchBoundary::Drop,
-                    Some("fold") => PitchBoundary::Fold,
-                    Some("error") => PitchBoundary::Error,
-                    _ => return Err("transposition boundary must be drop, fold, or error".into()),
-                },
-            };
-            (semitones, boundary)
-        }
-    };
-    let (selection_offset, offset_rest_outside) = match body.get("selection_offset") {
-        None => (0, false),
-        Some(value) => {
-            let table = value.as_table().ok_or("selection offset must be a table")?;
-            if table
-                .keys()
-                .any(|k| !["ranks", "boundary"].contains(&k.as_str()))
-            {
-                return Err("unsupported selection offset field".into());
-            }
-            let ranks = match table.get("ranks") {
-                None => 0,
-                Some(value) => value
-                    .as_integer()
-                    .ok_or("selection offset requires whole ranks")?,
-            };
-            let rest = match table.get("boundary") {
-                None => false,
-                Some(value) => match value.as_str() {
-                    Some("wrap") => false,
-                    Some("rest") => true,
-                    _ => return Err("selection offset boundary must be wrap or rest".into()),
-                },
-            };
-            (ranks, rest)
-        }
-    };
-    let octaves = match body.get("octaves") {
-        None => Octaves::default(),
-        Some(value) => {
-            let table = value.as_table().ok_or("octaves must be a table")?;
-            if table
-                .keys()
-                .any(|k| !["offsets", "traversal"].contains(&k.as_str()))
-            {
-                return Err("unsupported octaves field".into());
-            }
-            let offsets = match table.get("offsets") {
-                None => vec![0],
-                Some(value) => value
-                    .as_array()
-                    .ok_or("octave offsets must be an integer list")?
-                    .iter()
-                    .map(|v| {
-                        v.as_integer()
-                            .ok_or("octave offsets must be signed integers")
-                    })
-                    .collect::<Result<Vec<_>, _>>()?,
-            };
-            if offsets.is_empty() {
-                return Err("octave offsets must not be empty".into());
-            }
-            let traversal = match table.get("traversal") {
-                None => Traversal::NotesFirst,
-                Some(value) => match value.as_str() {
-                    Some("notes_first") => Traversal::NotesFirst,
-                    Some("octaves_first") => Traversal::OctavesFirst,
-                    _ => return Err("octave traversal must be notes_first or octaves_first".into()),
-                },
-            };
-            Octaves { offsets, traversal }
-        }
-    };
-    let voicing = match body.get("voicing") {
-        None => Vec::new(),
-        Some(value) => {
-            let shifts = value.as_array().ok_or("voicing must be an integer list")?;
-            if shifts.is_empty() {
-                return Err("voicing must not be empty".into());
-            }
-            shifts
-                .iter()
-                .map(|v| {
-                    v.as_integer()
-                        .ok_or("voicing offsets must be signed integers")
-                })
-                .collect::<Result<Vec<_>, _>>()?
-        }
-    };
-    let inversion = match body.get("inversion") {
-        None => 0,
-        Some(v) => v.as_integer().ok_or("inversion must be a signed integer")?,
-    };
-    let scale = body.get("scale").map(tuning::scale).transpose()?;
-    let tuning = body.get("tuning").map(tuning::prepare).transpose()?;
-    let bend_range = if body.contains_key("bend_range") {
-        Some(tuning::number(body, "bend_range", 0.0)?)
-    } else {
-        None
-    };
-    if tuning.is_some() != bend_range.is_some() || bend_range.is_some_and(|v| v <= 0.0) {
-        return Err("tuning requires a positive explicit bend_range".into());
-    }
-    let register_limits = match body.get("register_limits") {
-        None => None,
-        Some(value) => {
-            let table = value.as_table().ok_or("register_limits must be a table")?;
-            if table
-                .keys()
-                .any(|k| !["low", "high", "boundary"].contains(&k.as_str()))
-            {
-                return Err("unsupported register_limits field".into());
-            }
-            let bound = |name: &str, default: u8| -> Result<u8, String> {
-                match table.get(name) {
-                    None => Ok(default),
-                    Some(value) => value
-                        .as_integer()
-                        .filter(|v| (0..=127).contains(v))
-                        .map(|v| v as u8)
-                        .ok_or_else(|| format!("register {name} must be a MIDI note number 0–127")),
-                }
-            };
-            let boundary = match table.get("boundary") {
-                None => PitchBoundary::Drop,
-                Some(value) => match value.as_str() {
-                    Some("drop") => PitchBoundary::Drop,
-                    Some("fold") => PitchBoundary::Fold,
-                    Some("error") => PitchBoundary::Error,
-                    _ => return Err("register boundary must be drop, fold, or error".into()),
-                },
-            };
-            Some(
-                PitchRegister::new(bound("low", 0)?, bound("high", 127)?, boundary)
-                    .map_err(str::to_owned)?,
-            )
-        }
-    };
-    if tuning.as_ref().is_some_and(|t| t.period.is_none())
-        && (inversion != 0
-            || voicing.iter().any(|v| *v != 0)
-            || octaves.offsets.iter().any(|v| *v != 0)
-            || register_limits.map_or(pitch_boundary == PitchBoundary::Fold, |r| r.folding()))
-    {
-        return Err("finite tunings cannot use period-based transforms or folding".into());
-    }
-    let channel = match body.get("channel") {
-        None => 0,
-        Some(v) => {
-            v.as_integer()
-                .filter(|v| (1..=16).contains(v))
-                .ok_or("channel must be an integer from 1 to 16")? as u8
-                - 1
-        }
-    };
-    let strum_spacing = body
-        .get("strum")
-        .map(|v| {
-            let table = v.as_table().ok_or("strum must be a table")?;
-            if table.len() != 1 {
-                return Err("strum requires only spacing".to_owned());
-            }
-            let spacing = parse_beat_duration(table.get("spacing"))?;
-            if spacing <= Beat::from_integer(0) {
-                return Err("strum spacing must be positive".into());
-            }
-            Ok(spacing)
-        })
-        .transpose()?;
-    if strum_spacing.is_some()
-        && !matches!(
-            selection,
-            Selection::Ascending
-                | Selection::Descending
-                | Selection::Played
-                | Selection::ReversePlayed
-        )
-    {
-        return Err("strums require classic selection".into());
-    }
-    let mut lanes = Vec::new();
-    if let Some(value) = body.get("lanes") {
-        let table = value.as_table().ok_or("lanes must be a table")?;
-        if table.is_empty() || table.len() > 15 {
-            return Err("lanes require 1..15 additional lanes".into());
-        }
-        let mut channels = vec![channel];
-        let mut named_lanes: Vec<_> = table.iter().collect();
-        named_lanes.sort_unstable_by(|(left, _), (right, _)| left.cmp(right));
-        for (lane, value) in named_lanes {
-            let child = value.as_table().ok_or("lane must be a profile body")?;
-            if lane.is_empty() || child.contains_key("lanes") {
-                return Err("lane names must be nonempty and lanes cannot nest".into());
-            }
-            let mut source = score.clone();
-            source.insert("name".into(), toml::Value::String(format!("{name}.{lane}")));
-            source.insert("body".into(), value.clone());
-            let Profile::Classic(child) =
-                parse_profile(&toml::to_string(&source).map_err(|e| e.to_string())?, None)?
-            else {
-                return Err("multiple lanes require held or latched banks".into());
-            };
-            if channels.contains(&child.channel) {
-                return Err("each lane requires a distinct MIDI channel".into());
-            }
-            channels.push(child.channel);
-            lanes.push(child);
-        }
-    }
-    Ok(match bank {
-        ParsedBank::Classic(bank) => Profile::Classic(HeldProfile {
-            channel,
-            strum_spacing,
-            lanes,
-            inversion,
-            voicing,
-            register_limits,
-            scale,
-            tuning,
-            bend_range,
-            octaves,
-            expression_sources,
-            selection_offset,
-            offset_rest_outside,
-            transposition,
-            pitch_boundary,
-            chance,
-            bank,
-            selection,
-            rhythm,
-            gate,
-            patterns,
-            retrigger,
-        }),
-        ParsedBank::Captured(mode) => {
-            if strum_spacing.is_some() || !lanes.is_empty() {
-                return Err("strums and multiple lanes require held or latched banks".into());
-            }
-            if !voicing.is_empty() {
-                return Err("voicing requires a held or latched bank".into());
-            }
-            if inversion != 0 {
-                return Err("inversion requires a held or latched bank".into());
-            }
-            if matches!(selection, Selection::Choice { .. }) {
-                return Err("choice selection currently requires a held or latched bank".into());
-            }
-            if matches!(selection, Selection::Shuffle { .. }) {
-                return Err("shuffle selection currently requires a held or latched bank".into());
-            }
-            if matches!(selection, Selection::InsideOut | Selection::OutsideIn) {
-                return Err(
-                    "center/edge selection currently requires a held or latched bank".into(),
-                );
-            }
-            if matches!(selection, Selection::Alternating { .. }) {
-                return Err("alternating currently requires a held or latched bank".into());
-            }
-            if matches!(selection, Selection::Walk(_)) {
-                return Err("walk currently requires a held or latched bank".into());
-            }
-            if chance.probability != Beat::from_integer(1) {
-                return Err("probability currently requires a held or latched bank".into());
-            }
-            let Rhythm::Grid {
-                step,
-                swing,
-                groove,
-            } = rhythm
-            else {
-                return Err("captured playback currently requires grid rhythm".into());
-            };
-            Profile::Captured(CapturedProfile {
-                channel,
-                register_limits,
-                scale,
-                tuning,
-                bend_range,
-                octaves,
-                expression_sources,
-                selection_offset,
-                offset_rest_outside,
-                transposition,
-                pitch_boundary,
-                chance,
-                mode,
-                selection,
-                step,
-                swing,
-                groove,
-                gate,
-                patterns,
-                retrigger,
-            })
-        }
-    })
+    Ok(selection)
 }
 
 fn parse_grammar_symbols(value: &toml::Value) -> Result<Vec<String>, String> {
