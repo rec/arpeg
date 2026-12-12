@@ -1,4 +1,28 @@
-use arpeg_core::ports::{OutputPort, PerformancePorts};
+use arpeg_core::ports::{
+    OutputPort, PerformancePorts, PitchBoundary, PitchRegister, ScaleMapping, ScaleTransform,
+};
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn invalid_scales_and_extreme_register_inputs_do_not_wrap() {
+    let mut scale = ScaleTransform {
+        offset: 0,
+        period: 0,
+        intervals: vec![0],
+        degrees: 0,
+        mapping: ScaleMapping::Nearest,
+    };
+    assert_eq!(scale.map_pitch(60), None);
+    scale.period = 12;
+    scale.intervals.clear();
+    assert_eq!(scale.map_pitch(60), None);
+
+    let mut ports = PerformancePorts::new(1.into(), 1.into());
+    ports.register_limits = Some(PitchRegister::new(60, 71, PitchBoundary::Fold).unwrap());
+    assert_eq!(ports.realize_pitch(i128::MIN).unwrap().unwrap().key, 64);
+    ports.transposition = 1;
+    assert!(ports.realize_pitch(i128::MAX).is_err());
+}
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]

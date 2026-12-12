@@ -1,8 +1,17 @@
 use arpeg_core::clock::ClockMode;
 use arpeg_midi::{
+    expression::tuning_message,
     parse_profile,
     player::{InputSource, MidiPlayer},
 };
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn tuning_rejects_empty_messages_and_incomplete_bends() {
+    for data in [vec![], vec![0xe0], vec![0xe0, 0], vec![0xe0, 0, 128]] {
+        assert!(tuning_message(data, 0.0, Some(2.0)).is_err());
+    }
+}
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]

@@ -258,7 +258,9 @@ impl PerformancePorts {
                 tuning_semitones: pitch - f64::from(base),
             }));
         }
-        let pitch = key + i128::from(self.transposition);
+        let pitch = key
+            .checked_add(i128::from(self.transposition))
+            .ok_or("transposed pitch exceeds the supported range")?;
         let (low, high, boundary) = self
             .register_limits
             .map_or((0, 127, self.pitch_boundary), |r| {
@@ -273,10 +275,11 @@ impl PerformancePorts {
         match boundary {
             PitchBoundary::Drop => Ok(None),
             PitchBoundary::Fold => {
+                let chroma = pitch.rem_euclid(12);
                 let folded = if pitch < low {
-                    low + (pitch - low).rem_euclid(12)
+                    low + (chroma - low).rem_euclid(12)
                 } else {
-                    high - (high - pitch).rem_euclid(12)
+                    high - (high - chroma).rem_euclid(12)
                 };
                 Ok(if (low..=high).contains(&folded) {
                     Some(RealizedPitch {
