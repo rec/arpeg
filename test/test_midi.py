@@ -6,7 +6,8 @@ from middy import codecs
 from ufor.arpeggiator import ArpeggiatorScore
 from ufor.codec import parse_score
 
-from arpeg.midi import MidiPlayer, Play, decode_message
+from arpeg.cli import Play
+from arpeg.midi import MidiPlayer, decode_message
 
 
 def test_classic_wire_messages_use_channel_one_and_callback_times() -> None:

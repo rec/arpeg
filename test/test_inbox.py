@@ -11,37 +11,42 @@ def test_draining_restores_byte_and_packet_capacity_in_fifo_order() -> None:
     inbox = Inbox[str](packets=2, bytes=5, max_message_bytes=3, failure=InputFailure())
     inbox.put("first", 3)
     inbox.put("second", 2)
-    assert inbox.get_nowait() == "first"
+    assert inbox.get_nowait()[1] == "first"
     inbox.put("third", 3)
-    assert inbox.get_nowait() == "second"
-    assert inbox.get_nowait() == "third"
+    assert inbox.get_nowait()[1] == "second"
+    assert inbox.get_nowait()[1] == "third"
     with pytest.raises(Empty):
         inbox.get_nowait()
 
 
 def test_callback_timestamps_and_playback_cutoff_follow_queue_admission() -> None:
-    inbox = Inbox[tuple[int, str]](
-        packets=4, bytes=4, max_message_bytes=1, failure=InputFailure()
+    inbox = Inbox[str](packets=4, bytes=4, max_message_bytes=1, failure=InputFailure())
+    commands = Inbox[str | None](
+        packets=2, bytes=8, max_message_bytes=8, failure=inbox.failure
     )
-    times = iter(range(20, 25))
     started = Event()
     resume = Event()
 
     def delayed_note() -> None:
         started.set()
         assert resume.wait(2)
-        inbox.put_factory(1, lambda: (next(times), "note"))
+        inbox.put("note", 1)
+        commands.put("commit", 6)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         note = pool.submit(delayed_note)
         assert started.wait(2)
-        inbox.put_factory(1, lambda: (next(times), "clock"))
-        assert inbox.watermark(times.__next__) == (21, 1)
+        inbox.put("clock", 1)
+        cutoff, packets, count = inbox.watermark(commands)
+        assert (packets, count) == (1, 0)
         resume.set()
         note.result(timeout=2)
-    assert inbox.get_nowait() == (20, "clock")
-    assert inbox.watermark(times.__next__) == (23, 1)
-    assert inbox.get_nowait() == (22, "note")
+    at, packet = inbox.get_nowait()
+    assert at <= cutoff and packet == "clock"
+    assert inbox.watermark(commands)[1:] == (1, 1)
+    at, packet = inbox.get_nowait()
+    assert at >= cutoff and packet == "note"
+    assert commands.get_nowait()[1] == "commit"
 
 
 @pytest.mark.parametrize(

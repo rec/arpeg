@@ -4,6 +4,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from io import StringIO
 from pathlib import Path
+from signal import SIGINT, getsignal, raise_signal
 from types import SimpleNamespace
 from typing import Literal
 
@@ -17,8 +18,9 @@ from middy.messages import (
     TimingClock,
 )
 
-from arpeg import midi
+from arpeg import cli, inbox
 from arpeg.inbox import Inbox, InputOverflow
+from arpeg.midi import MidiPlayer
 from arpeg.output import OutputOverload
 
 
@@ -71,8 +73,8 @@ class Backend:
                 timestamp_ns=-123,
                 clock=events.Clock(
                     identity="test",
-                    backend=midi.midi.Backend.CoreMidi,
-                    mode=midi.midi.TimestampMode.Absolute,
+                    backend=cli.midi.Backend.CoreMidi,
+                    mode=cli.midi.TimestampMode.Absolute,
                 ),
                 packet=data,
                 sequence=self.sequence if sequence is None else sequence,
@@ -87,10 +89,11 @@ class Backend:
 @pytest.fixture
 def host(monkeypatch: pytest.MonkeyPatch) -> Backend:
     backend = Backend()
-    monkeypatch.setattr(midi.midi, "Input", lambda **_: backend.input)
-    monkeypatch.setattr(midi.midi, "Output", lambda **_: backend.output)
-    monkeypatch.setattr(midi.Thread, "start", lambda _: None)
-    monkeypatch.setattr(midi, "perf_counter_ns", lambda: 0)
+    monkeypatch.setattr(cli.midi, "Input", lambda **_: backend.input)
+    monkeypatch.setattr(cli.midi, "Output", lambda **_: backend.output)
+    monkeypatch.setattr(cli.Thread, "start", lambda _: None)
+    monkeypatch.setattr(cli, "perf_counter_ns", lambda: 0)
+    monkeypatch.setattr(inbox, "perf_counter_ns", lambda: cli.perf_counter_ns())
     return backend
 
 
@@ -113,11 +116,11 @@ def test_overflow_ends_play_and_releases_sounding_output(
         for m in burst:
             host.emit(m)
 
-    monkeypatch.setattr(midi, "sleep", burst_input)
+    monkeypatch.setattr(cli, "sleep", burst_input)
     with pytest.raises(InputOverflow, match="MIDI input overflow"):
-        midi.Play(
+        cli.Play(
             profile=Path("conformance/up.toml"), source=0, destination=0, **limits
-        ).run()
+        ).run(cli.start_console)
     assert host.output.messages == [[0x90, 60, 100], [0x80, 60, 0]]
 
 
@@ -127,15 +130,17 @@ def test_host_releases_sent_notes_when_playback_and_player_stop_fail(
     def fail_playback(_: float) -> None:
         raise InputOverflow("playback failed")
 
-    def fail_stop(self: midi.MidiPlayer, at_ns: int) -> list[Message]:
+    def fail_stop(self: MidiPlayer, at_ns: int) -> list[Message]:
         raise ValueError("player stop failed")
 
-    monkeypatch.setattr(midi, "sleep", fail_playback)
-    monkeypatch.setattr(midi.MidiPlayer, "stop", fail_stop)
+    monkeypatch.setattr(cli, "sleep", fail_playback)
+    monkeypatch.setattr(MidiPlayer, "stop", fail_stop)
     errors = StringIO()
-    monkeypatch.setattr(midi, "stderr", errors)
+    monkeypatch.setattr(cli, "stderr", errors)
     with pytest.raises(InputOverflow, match="playback failed"):
-        midi.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run()
+        cli.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run(
+            cli.start_console
+        )
     assert host.output.messages == [[0x90, 60, 100], [0x80, 60, 0]]
     assert "player stop failed" in errors.getvalue()
 
@@ -144,10 +149,10 @@ def test_overflow_preserves_a_release_already_produced_by_input(
     host: Backend,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    accept = midi.MidiPlayer.accept
+    accept = MidiPlayer.accept
 
     def accept_and_overflow(
-        self: midi.MidiPlayer,
+        self: MidiPlayer,
         at: int,
         message: Message,
         *,
@@ -164,15 +169,15 @@ def test_overflow_preserves_a_release_already_produced_by_input(
         assert host.receive is not None
         host.emit(NoteOff(channel=1, note=60, velocity=64))
 
-    monkeypatch.setattr(midi.MidiPlayer, "accept", accept_and_overflow)
-    monkeypatch.setattr(midi, "sleep", release_input)
+    monkeypatch.setattr(MidiPlayer, "accept", accept_and_overflow)
+    monkeypatch.setattr(cli, "sleep", release_input)
     with pytest.raises(InputOverflow):
-        midi.Play(
+        cli.Play(
             profile=Path("conformance/up.toml"),
             source=0,
             destination=0,
             input_packets=1,
-        ).run()
+        ).run(cli.start_console)
     assert host.output.messages == [[0x90, 60, 100], [0x80, 60, 0]]
 
 
@@ -182,10 +187,12 @@ def test_console_capacity_failure_ends_play(
     monkeypatch: pytest.MonkeyPatch,
     text: str,
 ) -> None:
-    monkeypatch.setattr(midi, "stdin", StringIO(text))
-    monkeypatch.setattr(midi.Thread, "start", lambda t: t.run())
+    monkeypatch.setattr(cli, "stdin", StringIO(text))
+    monkeypatch.setattr(cli.Thread, "start", lambda t: t.run())
     with pytest.raises(InputOverflow, match="Console input overflow"):
-        midi.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run()
+        cli.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run(
+            cli.start_console
+        )
     assert host.output.messages == []
 
 
@@ -201,17 +208,83 @@ def test_output_overload_releases_sent_note_instead_of_refused_attack(
         assert host.receive is not None
         host.emit(NoteOn(channel=1, note=64, velocity=90))
 
-    monkeypatch.setattr(midi, "perf_counter_ns", lambda: now)
-    monkeypatch.setattr(midi, "sleep", next_step)
+    monkeypatch.setattr(cli, "perf_counter_ns", lambda: now)
+    monkeypatch.setattr(cli, "sleep", next_step)
     with pytest.raises(OutputOverload):
-        midi.Play(
+        cli.Play(
             profile=Path("conformance/up.toml"),
             source=0,
             destination=0,
             output_bytes_per_second=1,
             output_burst_bytes=3,
-        ).run()
+        ).run(cli.start_console)
     assert host.output.messages == [[0x90, 60, 100], [0x80, 60, 0]]
+
+
+def test_interrupt_after_accepted_attack_still_releases_it(
+    host: Backend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    previous = getsignal(SIGINT)
+    write = host.output.send
+
+    def interrupt(packet: bytes) -> None:
+        write(packet)
+        if packet[0] == 0x90:
+            raise_signal(SIGINT)
+
+    monkeypatch.setattr(host.output, "send", interrupt)
+    cli.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run(
+        cli.start_console
+    )
+    assert host.output.messages == [[144, 60, 100], [128, 60, 0]]
+    assert getsignal(SIGINT) == previous
+
+
+def test_bad_tempo_is_rejected_but_catch_up_error_cleans_up(
+    host: Backend,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    queues: list[Inbox[str | None]] = []
+    now = 0
+
+    def next_step(_: float) -> None:
+        nonlocal now
+        if not now:
+            queues[0].put("tempo 0", 7)
+            now = 1
+        else:
+            assert now == 1, "playback failure was ignored"
+            queues[0].put("tempo 90", 8)
+            now = 10_000_000_000_000
+
+    monkeypatch.setattr(cli, "sleep", next_step)
+    monkeypatch.setattr(cli, "perf_counter_ns", lambda: now)
+    with pytest.raises(ValueError, match="catch-up"):
+        cli.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run(
+            queues.append
+        )
+    assert host.output.messages == [[144, 60, 100], [128, 60, 0]]
+
+
+def test_only_connected_sessions_start_their_console(host: Backend) -> None:
+    queues: list[Inbox[str | None]] = []
+
+    def quit_session(commands: Inbox[str | None]) -> None:
+        queues.append(commands)
+        commands.put("quit", 4)
+
+    with pytest.raises(ValueError, match="source index"):
+        cli.Play(profile=Path("conformance/up.toml"), source=1, destination=0).run(
+            quit_session
+        )
+    assert not queues
+    for _ in range(2):
+        host.sequence = 0
+        cli.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run(
+            quit_session
+        )
+    assert len(queues) == 2 and queues[0] is not queues[1]
 
 
 def test_register_error_during_a_tempo_command_ends_play_with_cleanup(
@@ -244,11 +317,11 @@ rhythm={kind="grid",step="1/4 beat"}
 gate=2
 register_limits={low=60,high=72,boundary="error"}
 """)
-    monkeypatch.setattr(midi, "Thread", command_thread)
-    monkeypatch.setattr(midi, "perf_counter_ns", lambda: now)
-    monkeypatch.setattr(midi, "sleep", next_step)
+    monkeypatch.setattr(cli, "Thread", command_thread)
+    monkeypatch.setattr(cli, "perf_counter_ns", lambda: now)
+    monkeypatch.setattr(cli, "sleep", next_step)
     with pytest.raises(RuntimeError, match="register limits"):
-        midi.Play(profile=profile, source=0, destination=0).run()
+        cli.Play(profile=profile, source=0, destination=0).run(cli.start_console)
     assert host.output.messages == [[0x90, 60, 100], [0x80, 60, 0]]
 
 
@@ -266,9 +339,9 @@ def test_decoder_diagnostics_end_play_and_release_sent_notes(
     data: str,
     diagnostic: str,
 ) -> None:
-    threads: list[midi.Thread] = []
-    monkeypatch.setattr(midi.Thread, "start", lambda t: threads.append(t))
-    monkeypatch.setattr(midi, "stdin", StringIO("quit\n"))
+    threads: list[cli.Thread] = []
+    monkeypatch.setattr(cli.Thread, "start", lambda t: threads.append(t))
+    monkeypatch.setattr(cli, "stdin", StringIO("quit\n"))
     calls = 0
 
     def damaged_packet(_: float) -> None:
@@ -281,9 +354,11 @@ def test_decoder_diagnostics_end_play_and_release_sent_notes(
         else:
             pytest.fail("Damaged MIDI did not stop playback")
 
-    monkeypatch.setattr(midi, "sleep", damaged_packet)
+    monkeypatch.setattr(cli, "sleep", damaged_packet)
     with pytest.raises(InputOverflow, match=diagnostic):
-        midi.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run()
+        cli.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run(
+            cli.start_console
+        )
     assert host.output.messages == [[0x90, 60, 100], [0x80, 60, 0]]
 
 
@@ -301,9 +376,9 @@ bank={kind='latched'}
 rhythm={kind='grid',step='1/4 beat'}
 """
     )
-    threads: list[midi.Thread] = []
-    monkeypatch.setattr(midi.Thread, "start", lambda t: threads.append(t))
-    monkeypatch.setattr(midi, "stdin", StringIO(f"  \nclear\n{tail}"))
+    threads: list[cli.Thread] = []
+    monkeypatch.setattr(cli.Thread, "start", lambda t: threads.append(t))
+    monkeypatch.setattr(cli, "stdin", StringIO(f"  \nclear\n{tail}"))
     now = 0
 
     def command(_: float) -> None:
@@ -312,9 +387,9 @@ rhythm={kind='grid',step='1/4 beat'}
         if threads:
             threads.pop().run()
 
-    monkeypatch.setattr(midi, "perf_counter_ns", lambda: now)
-    monkeypatch.setattr(midi, "sleep", command)
-    midi.Play(profile=profile, source=0, destination=0).run()
+    monkeypatch.setattr(cli, "perf_counter_ns", lambda: now)
+    monkeypatch.setattr(cli, "sleep", command)
+    cli.Play(profile=profile, source=0, destination=0).run(cli.start_console)
     assert host.output.messages == [
         [0x90, 60, 100],
         [0x91, 60, 100],
@@ -333,12 +408,14 @@ def test_failed_console_reader_releases_sounding_output(
                 raise console
             return console
 
-    threads: list[midi.Thread] = []
-    monkeypatch.setattr(midi.Thread, "start", lambda t: threads.append(t))
-    monkeypatch.setattr(midi, "stdin", Console())
-    monkeypatch.setattr(midi, "sleep", lambda _: threads.pop().run())
+    threads: list[cli.Thread] = []
+    monkeypatch.setattr(cli.Thread, "start", lambda t: threads.append(t))
+    monkeypatch.setattr(cli, "stdin", Console())
+    monkeypatch.setattr(cli, "sleep", lambda _: threads.pop().run())
     with pytest.raises(InputOverflow, match="Console input failed"):
-        midi.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run()
+        cli.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run(
+            cli.start_console
+        )
     assert host.output.messages == [[0x90, 60, 100], [0x80, 60, 0]]
 
 
@@ -346,11 +423,11 @@ def test_fragmented_input_uses_completing_packet_arrival_and_preserves_release(
     host: Backend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     received: list[tuple[int, Message]] = []
-    accept = midi.MidiPlayer.accept
+    accept = MidiPlayer.accept
     now = 0
 
     def observe(
-        self: midi.MidiPlayer,
+        self: MidiPlayer,
         at: int,
         message: Message,
         *,
@@ -370,11 +447,13 @@ def test_fragmented_input_uses_completing_packet_arrival_and_preserves_release(
         else:
             host.packet(b"\xf9")
 
-    monkeypatch.setattr(midi, "perf_counter_ns", lambda: now)
-    monkeypatch.setattr(midi.MidiPlayer, "accept", observe)
-    monkeypatch.setattr(midi, "sleep", feed)
+    monkeypatch.setattr(cli, "perf_counter_ns", lambda: now)
+    monkeypatch.setattr(MidiPlayer, "accept", observe)
+    monkeypatch.setattr(cli, "sleep", feed)
     with pytest.raises(InputOverflow, match="UndefinedStatus"):
-        midi.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run()
+        cli.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run(
+            cli.start_console
+        )
     assert received == [
         (0, NoteOn(channel=1, note=60, velocity=100)),
         (40_000_000, NoteOff(channel=1, note=60, velocity=20)),
@@ -392,11 +471,13 @@ def test_transport_loss_stops_before_processing_more_input(
         elif failure == "drops":
             host.input.dropped_packets = 1
         else:
-            host.input.worker_failure = midi.midi.WorkerError("test worker failed")
+            host.input.worker_failure = cli.midi.WorkerError("test worker failed")
 
-    monkeypatch.setattr(midi, "sleep", lose)
+    monkeypatch.setattr(cli, "sleep", lose)
     with pytest.raises(RuntimeError, match="input lost|worker failed"):
-        midi.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run()
+        cli.Play(profile=Path("conformance/up.toml"), source=0, destination=0).run(
+            cli.start_console
+        )
     assert host.output.messages == [[0x90, 60, 100], [0x80, 60, 0]]
 
 
@@ -404,12 +485,12 @@ def test_fragmented_sysex_cannot_exceed_assembled_limit(
     host: Backend, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     fragments = iter([b"\xf0\x01", b"\x02\xf7"])
-    monkeypatch.setattr(midi, "sleep", lambda _: host.packet(next(fragments)))
+    monkeypatch.setattr(cli, "sleep", lambda _: host.packet(next(fragments)))
     with pytest.raises(InputOverflow, match="SysExTooLarge"):
-        midi.Play(
+        cli.Play(
             profile=Path("conformance/up.toml"),
             source=0,
             destination=0,
             max_message_bytes=3,
-        ).run()
+        ).run(cli.start_console)
     assert host.output.messages == [[0x90, 60, 100], [0x80, 60, 0]]

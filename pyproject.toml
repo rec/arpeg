@@ -28,7 +28,7 @@ midi = [
 ]
 
 [project.scripts]
-arpeg-python = "arpeg.midi:main"
+arpeg-python = "arpeg.cli:main"
 
 [build-system]
 requires = ["hatchling"]
