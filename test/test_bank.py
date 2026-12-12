@@ -1,6 +1,7 @@
 from fractions import Fraction
 
 import pytest
+from ufor.arpeggiator import StepPatterns
 from ufor.events import MidiEvent
 from ufor.time import Timebase
 
@@ -98,6 +99,50 @@ def _timebase() -> Timebase:
 def _note(bank: CaptureBank, key: int, start: int, note_id: str) -> None:
     bank.accept(MidiEvent(tick=start, ordinal=0, data=[144, key, 90]), note_id=note_id)
     bank.accept(MidiEvent(tick=start + 50, ordinal=0, data=[128, key, 0]))
+
+
+@pytest.mark.parametrize("gate, multiplier", [(0, 1), (1, 0)])
+def test_instant_phrase_attack_releases_before_a_rest(
+    gate: int, multiplier: int
+) -> None:
+    bank = CaptureBank(mode="phrase")
+    bank.record("take", _timebase(), MidiCaptureProfile())
+    _note(bank, 60, 0, "c")
+    bank.commit(100)
+    engine = LiveHistoryArpeggiator(
+        bank=bank,
+        step=Fraction(1, 4),
+        gate=Fraction(gate),
+        patterns=StepPatterns(
+            accents=[Fraction(1), Fraction(0)], gates=[Fraction(multiplier)]
+        ),
+    )
+    assert [e.data for e in engine.advance(Fraction(0), 0)] == [
+        [144, 60, 90],
+        [128, 60, 0],
+    ]
+    assert engine.advance(Fraction(1, 4), 125_000) == []
+    assert engine.stop(Fraction(1, 3), 166_667) == []
+
+
+@pytest.fixture
+def descending_take() -> LiveHistoryArpeggiator:
+    bank = CaptureBank(mode="phrase")
+    bank.record("take", _timebase(), MidiCaptureProfile())
+    for i in range(1024):
+        _note(bank, 127 - i % 128, i * 100, f"n{i:04}")
+    bank.commit(102_400)
+    return LiveHistoryArpeggiator(bank=bank, step=Fraction(1, 4))
+
+
+def test_long_take_preserves_pitch_and_source_order_across_polls(
+    descending_take: LiveHistoryArpeggiator,
+) -> None:
+    for i in range(128):
+        events = descending_take.advance(Fraction(i, 4), i * 125_000)
+        attack = events[-1]
+        assert attack.data == [144, i // 8, 90]
+        assert attack.source_note == f"take:n{127 - i // 8 + 128 * (i % 8):04}"
 
 
 def test_history_publishes_completed_notes_on_steps_with_a_bounded_bank() -> None:
