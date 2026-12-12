@@ -300,19 +300,30 @@ fn captured_banks_use_their_configured_channel_for_wire_and_notifications() {
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
-fn strum_capacity_fails_before_queuing_any_new_attacks() {
-    let mut player = player(
-        "strum={spacing='1/128 beat'}\nrhythm={kind='pattern',steps=[{kind='hit',duration='1 beat',repeats=5000}]}",
-        ClockMode::Internal,
-    );
-    player.accept(0, &[144, 60, 90], InputSource::Both).unwrap();
-    assert!(
-        player
-            .advance(0)
-            .unwrap_err()
-            .contains("4096 pending-attack")
-    );
-    assert!(player.stop(0).unwrap().is_empty());
+fn repeat_capacity_preserves_the_attack_boundary() {
+    for strum in ["", "strum={spacing='1/128 beat'}"] {
+        for repeats in [4096, 4097] {
+            let mut player = player(
+                &format!(
+                    "{strum}\nrhythm={{kind='pattern',steps=[{{kind='hit',duration='1 beat',repeats={repeats}}}]}}"
+                ),
+                ClockMode::Internal,
+            );
+            player.accept(0, &[144, 60, 90], InputSource::Both).unwrap();
+            if repeats == 4096 {
+                assert_eq!(player.advance(0).unwrap().len(), 1);
+                assert_eq!(player.stop(0).unwrap().len(), 1);
+            } else {
+                assert!(
+                    player
+                        .advance(0)
+                        .unwrap_err()
+                        .contains("4096 pending-attack")
+                );
+                assert!(player.stop(0).unwrap().is_empty());
+            }
+        }
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]

@@ -144,6 +144,8 @@ class LiveArpeggiator(Arpeggiator[MusicalValue, LiveEvent]):
 
     def note_on(self, at: Fraction, key: int, velocity: int) -> list[LiveEvent]:
         value = MusicalValue(key=key, velocity=velocity)
+        for lane in self.lanes.values():
+            lane.check_press(at, key)
         events = self.press(at, key, key, value)
         events.extend(
             e for a in self.lanes.values() for e in a.note_on(at, key, velocity)

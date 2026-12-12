@@ -48,3 +48,25 @@ def test_text_does_not_accept_musical_controls() -> None:
     engine = TokenArpeggiator()
     with pytest.raises(ValueError, match="not supported"):
         engine.control(Fraction(0), ArpeggiatorControl(port="transposition", value=12))
+
+
+@pytest.mark.parametrize("latch", [False, True])
+def test_bank_overflow_preserves_entries_and_allows_recovery(latch: bool) -> None:
+    engine = TokenArpeggiator(
+        settings=EngineSettings(bank=LatchedBank(update="add"))
+        if latch
+        else EngineSettings()
+    )
+    at = Fraction(0)
+    for _ in range(4096):
+        engine.press(at, 1, 1, "x")
+        if latch:
+            engine.release(at, 1)
+    with pytest.raises(ValueError, match="4096 entry"):
+        engine.press(at, 2, 2, "y")
+    if latch:
+        engine.clear(at)
+    else:
+        engine.stop(at)
+    engine.press(at, 2, 2, "y")
+    assert [e.value for e in engine.advance(at)] == ["y"]

@@ -541,3 +541,45 @@ fn transport_keeps_absolute_interval_phase_with_existing_selector_resets() {
         );
     }
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn full_input_and_additive_latch_reject_growth_and_recover() {
+    for mode in [Bank::Held, Bank::LatchedAdd] {
+        let mut engine = Arpeggiator::new(
+            mode,
+            Selection::Ascending,
+            Rhythm::Grid {
+                step: Beat::new(1, 4),
+                swing: Beat::new(1, 2),
+                groove: None,
+            },
+            TokenPorts {
+                timing: TimingPorts::new(Beat::new(4, 5), 1.into()),
+            },
+            Retrigger::OnEmpty,
+            Chance::default(),
+        )
+        .unwrap();
+        let at = Beat::from_integer(0);
+        for _ in 0..4096 {
+            engine.press(at, 1, 1, 1).unwrap();
+            if mode == Bank::LatchedAdd {
+                engine.release(at, 1).unwrap();
+            }
+        }
+        assert!(
+            engine
+                .press(at, 2, 2, 2)
+                .unwrap_err()
+                .contains("4096 entry")
+        );
+        if mode == Bank::Held {
+            engine.stop(at).unwrap();
+        } else {
+            engine.clear(at).unwrap();
+        }
+        engine.press(at, 2, 2, 2).unwrap();
+        assert_eq!(engine.advance(at).unwrap()[0].value, 2);
+    }
+}

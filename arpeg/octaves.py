@@ -6,6 +6,8 @@ from ufor.arpeggiator import Octaves, OctaveTraversal
 def expanded_indices(
     size: int, octaves: Octaves, reverse: bool = False
 ) -> list[tuple[int, int]]:
+    if size * len(octaves.offsets) > 65_536:
+        raise ValueError("octave expansion exceeds 65536 entries")
     layers = range(len(octaves.offsets))
     if reverse:
         layers = range(len(octaves.offsets) - 1, -1, -1)

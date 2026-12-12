@@ -352,7 +352,7 @@ impl CaptureBank {
         let reverse = matches!(selection, Selection::Descending | Selection::ReversePlayed);
         Ok(self
             .octaves
-            .indices(ordered.len(), reverse)
+            .indices(ordered.len(), reverse)?
             .into_iter()
             .map(|(i, j)| BankNote {
                 octave_index: j,

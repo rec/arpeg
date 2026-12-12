@@ -237,20 +237,28 @@ def test_captured_bank_uses_its_configured_output_channel() -> None:
     assert {e.channel for e in batch.events} == {3}
 
 
-def test_strum_capacity_fails_before_any_attacks_are_queued() -> None:
-    player = _player(
-        {
-            "strum": {"spacing": "1/128 beat"},
-            "rhythm": {
-                "kind": "pattern",
-                "steps": [{"kind": "hit", "duration": "1 beat", "repeats": 5000}],
-            },
+@pytest.mark.parametrize("strum", [False, True])
+@pytest.mark.parametrize("repeats", [4096, 4097])
+def test_repeat_capacity_preserves_the_attack_boundary(
+    strum: bool, repeats: int
+) -> None:
+    body: dict[str, object] = {
+        "rhythm": {
+            "kind": "pattern",
+            "steps": [{"kind": "hit", "duration": "1 beat", "repeats": repeats}],
         }
-    )
+    }
+    if strum:
+        body["strum"] = {"spacing": "1/128 beat"}
+    player = _player(body)
     player.accept(0, decode_message([144, 60, 90]))
-    with pytest.raises(ValueError, match="4096 pending-attack"):
-        player.advance(0)
-    assert player.stop(0) == []
+    if repeats == 4096:
+        assert len(player.advance(0)) == 1
+        assert len(player.stop(0)) == 1
+    else:
+        with pytest.raises(ValueError, match="4096 pending-attack"):
+            player.advance(0)
+        assert player.stop(0) == []
     assert not player.output_notes
 
 

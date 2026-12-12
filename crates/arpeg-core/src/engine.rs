@@ -1,5 +1,6 @@
 //! Payload-independent bank, selection, rhythm, and occurrence lifecycle.
 use std::cmp::Reverse;
+use std::collections::VecDeque;
 
 use crate::chance::{Chance, draw_below};
 use crate::timing_ports::{InputPort, TimingPorts};
@@ -135,7 +136,7 @@ pub struct Arpeggiator<P: Processor> {
     pub ports: P,
     next_step: Beat,
     step_index: i64,
-    pending: Vec<Attack<P::Value>>,
+    pending: VecDeque<Attack<P::Value>>,
     now: Beat,
     next_id: u64,
     next_output: u64,
@@ -225,7 +226,7 @@ impl<P: Processor> Arpeggiator<P> {
             rhythm,
             next_step: Beat::from_integer(0),
             step_index: 0,
-            pending: Vec::new(),
+            pending: VecDeque::new(),
             now: Beat::from_integer(0),
             next_id: 0,
             next_output: 0,
@@ -239,6 +240,30 @@ impl<P: Processor> Arpeggiator<P> {
         })
     }
 
+    pub(crate) fn check_press(&self, at: Beat, identity: u64) -> Result<(), &'static str> {
+        self.check_time(at)?;
+        if self.input.len() >= 4096 {
+            return Err("held input exceeds the 4096 entry limit");
+        }
+        if self.bank.len() >= 4096 {
+            let grows = match self.bank_mode {
+                Bank::Held => false,
+                Bank::LatchedAdd => true,
+                Bank::LatchedReplace => !self.input.is_empty(),
+                Bank::LatchedToggle
+                    if self.toggle_at == Some(at) && self.toggled_keys.contains(&identity) =>
+                {
+                    self.toggle_added_keys.contains(&identity)
+                }
+                Bank::LatchedToggle => !self.bank.iter().any(|n| n.identity == identity),
+            };
+            if grows {
+                return Err("latched bank exceeds the 4096 entry limit");
+            }
+        }
+        Ok(())
+    }
+
     pub fn press(
         &mut self,
         at: Beat,
@@ -246,7 +271,7 @@ impl<P: Processor> Arpeggiator<P> {
         rank: i128,
         value: P::Value,
     ) -> Result<Vec<P::Event>, &'static str> {
-        self.check_time(at)?;
+        self.check_press(at, identity)?;
         let mut output = self.process_until(at, false)?;
         let new_chord = self.input.is_empty();
         let note = Item {
@@ -442,7 +467,7 @@ impl<P: Processor> Arpeggiator<P> {
         self.sounding
             .iter()
             .map(|note| note.end)
-            .chain(self.pending.iter().map(|attack| attack.at))
+            .chain(self.pending.front().map(|attack| attack.at))
             .min()
             .map_or(self.next_step, |end| end.min(self.next_step))
     }
@@ -498,8 +523,8 @@ impl<P: Processor> Arpeggiator<P> {
                 self.next_step += decision.duration;
                 self.step_index += 1;
             }
-            while self.pending.first().is_some_and(|attack| attack.at == next) {
-                let attack = self.pending.remove(0);
+            while self.pending.front().is_some_and(|attack| attack.at == next) {
+                let attack = self.pending.pop_front().expect("due attack");
                 self.attack(attack, &mut output);
             }
         }
@@ -568,6 +593,14 @@ impl<P: Processor> Arpeggiator<P> {
         ) {
             return Ok(false);
         }
+        let width = if self.ports.strum_spacing().is_some() {
+            active.len()
+        } else {
+            1
+        };
+        if decision.repeats > (4096 - self.pending.len()) / width {
+            return Err("step exceeds the 4096 pending-attack limit");
+        }
         let selection = &self.selection;
         let mut ordered = active.clone();
         ordered.sort_unstable_by_key(|note| self.selection_key(note, selection));
@@ -583,14 +616,6 @@ impl<P: Processor> Arpeggiator<P> {
             }
             if spacing <= Beat::from_integer(0) {
                 return Err("strum spacing must be positive");
-            }
-            if ordered
-                .len()
-                .checked_mul(decision.repeats)
-                .and_then(|n| self.pending.len().checked_add(n))
-                .is_none_or(|n| n > 4096)
-            {
-                return Err("strum exceeds the 4096 pending-attack limit");
             }
             let interval = decision.duration / decision.repeats as i64;
             let mut attacks = Vec::new();
@@ -625,7 +650,7 @@ impl<P: Processor> Arpeggiator<P> {
             }
             let hit = !attacks.is_empty();
             self.pending.extend(attacks);
-            self.pending.sort_by_key(|a| a.at);
+            self.pending.make_contiguous().sort_by_key(|a| a.at);
             return Ok(hit);
         }
         let mut pitch_interval = 0;

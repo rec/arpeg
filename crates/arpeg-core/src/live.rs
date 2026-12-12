@@ -81,6 +81,9 @@ impl LiveArpeggiator {
         if key > 127 || velocity == 0 || velocity > 127 {
             return Err("note key and velocity must be MIDI values");
         }
+        for lane in &self.lanes {
+            lane.engine.check_press(at, u64::from(key))?;
+        }
         let mut events = self.engine.press(
             at,
             u64::from(key),
@@ -241,7 +244,7 @@ impl Processor for PerformancePorts {
         }
         let active: Vec<_> = self
             .octaves
-            .indices(active.len(), false)
+            .indices(active.len(), false)?
             .into_iter()
             .map(|(i, j)| Item {
                 id: active[i].id * self.octaves.offsets.len() as u64 + j as u64,

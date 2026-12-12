@@ -7,7 +7,14 @@ from fractions import Fraction
 from functools import cached_property
 from typing import Generic, Literal, Self, TypeVar
 
-from pydantic import BaseModel, Field, SerializeAsAny, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializeAsAny,
+    field_serializer,
+    field_validator,
+    model_validator,
+)
 from ufor import arpeggiator_ports
 from ufor.arpeggiator import (
     Alternating,
@@ -155,6 +162,18 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
     toggle_added_identities: list[int] = Field(default_factory=list)
     sounding: list[SerializeAsAny[_Active[Payload]]] = Field(default_factory=list)
 
+    @field_validator("pending")
+    @classmethod
+    def restore_attacks(cls, attacks: list[_Attack[Payload]]) -> list[_Attack[Payload]]:
+        return list(reversed(attacks))
+
+    @field_serializer("pending")
+    def serialize_attacks(
+        self, attacks: list[_Attack[Payload]]
+    ) -> list[SerializeAsAny[_Attack[Payload]]]:
+        """Keep snapshots in emission order, including simultaneous attacks."""
+        return list(reversed(attacks))
+
     @model_validator(mode="after")
     def prepare_ports(self) -> Self:
         if self.ports is None:
@@ -206,11 +225,27 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
         )
         return selection
 
+    def check_press(self, at: Fraction, identity: int) -> None:
+        self._check_time(at)
+        if len(self.input) >= 4096:
+            raise ValueError("held input exceeds the 4096 entry limit")
+        if not isinstance(self.bank_mode, LatchedBank) or len(self.bank) < 4096:
+            return
+        if self.bank_mode.update == "replace" and not self.input:
+            return
+        if self.bank_mode.update == "toggle":
+            if self.toggle_at == at and identity in self.toggled_identities:
+                if identity not in self.toggle_added_identities:
+                    return
+            elif any(n.identity == identity for n in self.bank):
+                return
+        raise ValueError("latched bank exceeds the 4096 entry limit")
+
     def press(
         self, at: Fraction, identity: int, rank: int, value: Payload
     ) -> list[Event]:
         """Add an item, leaving the step at ``at`` for ``advance``."""
-        self._check_time(at)
+        self.check_press(at, identity)
         note = Item[Payload](
             id=self.next_input_id,
             source_id=self.next_input_id,
@@ -358,7 +393,7 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
             [
                 self.next_step,
                 *(n.end for n in self.sounding),
-                *(n.at for n in self.pending),
+                self.pending[-1].at if self.pending else self.next_step,
             ]
         )
 
@@ -429,8 +464,8 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
                         self.ports.outcome(hit)
                 self.next_step += decision.duration
                 self.step_index += 1
-            while self.pending and self.pending[0].at == at:
-                events.extend(self._attack(self.pending.pop(0)))
+            while self.pending and self.pending[-1].at == at:
+                events.extend(self._attack(self.pending.pop()))
         self.now = through
         return events
 
@@ -483,11 +518,12 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
                 >= probability.numerator
             ):
                 return False
+        width = len(active) if body.strum is not None else 1
+        if len(self.pending) + width * decision.repeats > 4096:
+            raise ValueError("step exceeds the 4096 pending-attack limit")
         ordered = sorted(active, key=self._selection_key)
         if body.strum is not None:
             spacing = Fraction(body.strum.spacing.removesuffix(" beat"))
-            if len(self.pending) + len(ordered) * decision.repeats > 4096:
-                raise ValueError("strum exceeds the 4096 pending-attack limit")
             interval = decision.duration / decision.repeats
             attacks = []
             ranked = sorted(
@@ -514,8 +550,9 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
                     )
                     for j in range(decision.repeats)
                 )
-            self.pending.extend(attacks)
-            self.pending.sort(key=lambda a: a.at)
+            # Pop from the end. Older attacks win ties, then chord entry order.
+            self.pending = [*reversed(attacks), *self.pending]
+            self.pending.sort(key=lambda a: a.at, reverse=True)
             return bool(attacks)
         pitch_interval = 0
         if isinstance(selection := self.selection, IndexPattern):
@@ -713,7 +750,7 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
                 if i == decision.repeats - 1
                 else decision.gate,
             )
-            for i in range(decision.repeats)
+            for i in reversed(range(decision.repeats))
         )
         return True
 
