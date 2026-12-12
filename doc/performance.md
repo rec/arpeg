@@ -19,6 +19,12 @@ the 1 ms poll sleep; note lateness includes wake-up jitter and processing.
 Byte rate counts MIDI message bytes, without transport framing. These numbers
 do not measure driver, cable, synth, or audible latency.
 
+For committed phrase playback, run
+`uv run --frozen --no-editable python tools/check_performance.py --phrase-notes 1024`.
+After recording and publishing the take, the probe measures CPU time over
+128 steps and peak Python allocations over the next 128. It uses simulated
+time and no MIDI ports.
+
 ## Remaining limitations and hardware checks
 
 Both hosts use middy/libremidi with subprocess isolation by default. Rust has a

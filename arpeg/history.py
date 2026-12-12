@@ -363,9 +363,12 @@ class LiveHistoryArpeggiator(BaseModel):
             )
             self.sounding_key = None
             self.sounding_source = None
-        events = MidiGestureRenderer(
+        # Capture already validated the ledger. Revalidating it for each
+        # single-note placement scans every event in the take.
+        events = MidiGestureRenderer.model_construct(
             phrase=phrase,
             channels=[0],
+            live_events=[],
             timing="fit",
             overlap="handoff",
             expression_source=self.expression_source,

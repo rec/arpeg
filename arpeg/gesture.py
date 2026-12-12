@@ -50,18 +50,27 @@ class MidiGestureRenderer(BaseModel, frozen=True):
 
     def render(self, placements: list[MidiPlacement]) -> list[RealizedMidiEvent]:
         """Allocate every simultaneous gesture or reject channel exhaustion."""
-        notes = {n.note_id: n for n in self.phrase.notes}
-        if any(p.note_id not in notes for p in placements):
-            raise ValueError("placement references an unknown source note")
+        notes = (
+            {n.note_id: n for n in self.phrase.notes} if len(placements) > 1 else None
+        )
         if any(
             b.onset < a.onset for a, b in zip(placements, placements[1:], strict=False)
         ):
             raise ValueError("placements must be ordered by onset")
-        reservations: list[_Reservation] = []
+        busy_until: dict[int, Fraction] = {}
         events: list[tuple[Fraction, int, int, RealizedMidiEvent]] = []
         serial = 0
         for position, placement in enumerate(placements):
-            note = notes[placement.note_id]
+            note = (
+                notes.get(placement.note_id)
+                if notes is not None
+                else next(
+                    (n for n in self.phrase.notes if n.note_id == placement.note_id),
+                    None,
+                )
+            )
+            if note is None:
+                raise ValueError("placement references an unknown source note")
             if note.key is None:
                 raise ValueError("MIDI gesture requires a source key")
             gate = Fraction(note.gate_end_tick - note.onset_tick)
@@ -84,43 +93,13 @@ class MidiGestureRenderer(BaseModel, frozen=True):
                 if clipped and next_onset is not None
                 else placement.onset + output_gate
             )
-            control_events = (
-                [
-                    (
-                        i,
-                        placement.onset
-                        + (self.phrase.events[i].tick - note.onset_tick) * scale,
-                    )
-                    for i in note.expression_events
-                    if placement.onset
-                    + (self.phrase.events[i].tick - note.onset_tick) * scale
-                    < end
-                ]
-                if self.expression_source == "recorded"
-                else []
-            )
-            available = [
-                c
-                for c in self.channels
-                if all(
-                    r.channel != c
-                    or r.gate_end <= placement.onset
-                    and r.last_control < placement.onset
-                    for r in reservations
-                )
-            ]
-            if not available:
+            # Controls are strictly before the gate end, and onsets are ordered.
+            for channel in self.channels:
+                if channel not in busy_until or busy_until[channel] <= placement.onset:
+                    busy_until[channel] = end
+                    break
+            else:
                 raise ValueError("no MIDI channel is free for independent expression")
-            channel = available[0]
-            reservations.append(
-                _Reservation(
-                    channel=channel,
-                    gate_end=end,
-                    last_control=max(
-                        (at for _, at in control_events), default=Fraction(-1)
-                    ),
-                )
-            )
 
             def add(
                 at: Fraction,
@@ -180,8 +159,11 @@ class MidiGestureRenderer(BaseModel, frozen=True):
                 note.onset_event,
             )
             if self.expression_source == "recorded":
-                for index, at in control_events:
-                    add(at, 3, self._midi(index).data, index)
+                for index in note.expression_events:
+                    event = self.phrase.events[index]
+                    at = placement.onset + (event.tick - note.onset_tick) * scale
+                    if at < end:
+                        add(at, 3, self._midi(index).data, index)
             else:
                 for event in self.live_events:
                     if placement.onset < event.tick < end and self._live_lane(event):
@@ -241,9 +223,3 @@ class MidiGestureRenderer(BaseModel, frozen=True):
         if kind == 0xE0 and self.live_profile.track_bend:
             return "bend"
         return None
-
-
-class _Reservation(BaseModel, frozen=True):
-    channel: int
-    gate_end: Fraction
-    last_control: Fraction

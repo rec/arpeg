@@ -217,9 +217,13 @@ class CaptureBank(BaseModel):
         ordered = self.ordered_notes(
             selection if isinstance(selection, str) else "ascending"
         )
-        previous = (
-            ordered.index(self.last_selected) if self.last_selected in ordered else None
-        )
+        previous = None
+        if self.last_selected is not None and not isinstance(selection, IndexPattern):
+            try:
+                previous = ordered.index(self.last_selected)
+            except ValueError:
+                # The last selection may have disappeared in a bank edit.
+                pass
         if isinstance(selection, IndexPattern):
             index = selection.indices[self.pattern_position]
             self.pattern_position = (self.pattern_position + 1) % len(selection.indices)

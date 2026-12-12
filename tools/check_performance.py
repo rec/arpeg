@@ -1,16 +1,14 @@
 """Measure the live player with synthetic MIDI, without opening device ports."""
 
+import tracemalloc
 from fractions import Fraction
 from json import dumps
 from pathlib import Path
-from time import perf_counter_ns, sleep
+from time import perf_counter_ns, process_time_ns, sleep
 
 import tyro
 from middy import codecs
-from middy.messages import (
-    ControlChange,
-    NoteOn,
-)
+from middy.messages import ControlChange, NoteOff, NoteOn
 from pydantic import BaseModel, Field
 
 from arpeg.midi import MidiPlayer
@@ -21,9 +19,13 @@ class CheckPerformance(BaseModel, frozen=True):
     duration_ms: int = Field(default=2000, ge=100)
     controller_hz: int = Field(default=1000, ge=1, le=100_000)
     stall_ms: int = Field(default=0, ge=0)
+    phrase_notes: int | None = Field(default=None, ge=1, le=65_536)
 
     def run(self) -> None:
         root = Path(__file__).resolve().parents[1]
+        if self.phrase_notes is not None:
+            check_phrase(root, self.phrase_notes)
+            return
         player = MidiPlayer(
             profile=parse_profile((root / "conformance/live-wind.toml").read_text())
         )
@@ -108,6 +110,51 @@ class CheckPerformance(BaseModel, frozen=True):
                 sort_keys=True,
             )
         )
+
+
+def check_phrase(root: Path, notes: int) -> None:
+    """Measure steady playback separately from capture, publication and MIDI I/O."""
+    player = MidiPlayer(
+        profile=parse_profile((root / "conformance/phrase-wind.toml").read_text())
+    )
+    player.capture(0, "record")
+    for i in range(notes):
+        key = 48 + i % 24
+        player.accept(i * 2000, NoteOn(channel=1, note=key, velocity=100))
+        player.accept(i * 2000 + 1000, NoteOff(channel=1, note=key, velocity=0))
+    player.capture(notes * 2000, "commit")
+    step = 125_000_000
+    first = (notes * 2000 + step - 1) // step
+    player.advance(first * step)
+    player.take_events()
+
+    steps = 128
+
+    def poll(start: int) -> None:
+        for i in range(start, start + steps):
+            messages = player.advance(i * step)
+            if len(messages) != 2 or player.take_events().exhausted:
+                raise RuntimeError("expected one release and one attack per step")
+
+    started = process_time_ns()
+    poll(first + 1)
+    cpu = process_time_ns() - started
+    tracemalloc.start()
+    try:
+        poll(first + steps + 1)
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+    player.stop((first + 2 * steps) * step)
+    print(
+        dumps(
+            {
+                "phrase_notes": notes,
+                "cpu_us_per_step": cpu / steps / 1000,
+                "peak_allocated_bytes": peak,
+            }
+        )
+    )
 
 
 if __name__ == "__main__":
