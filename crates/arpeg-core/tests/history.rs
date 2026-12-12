@@ -198,3 +198,46 @@ fn clear_forgets_old_notes_but_keeps_capturing_new_ones() {
         [144, 64, 90]
     );
 }
+
+#[test]
+fn phrase_budget_includes_held_expression_references_and_reclaims_undo() {
+    use arpeg_core::{
+        bank::{CaptureBank, CaptureMode},
+        capture::Overlap,
+    };
+    let profile = Profile {
+        overlap: Overlap::Independent,
+        ..Profile::default()
+    };
+    let mut bank =
+        CaptureBank::new(CaptureMode::Phrase, Selection::Ascending, false, profile).unwrap();
+    bank.record("first", profile).unwrap();
+    let mut payload = vec![0; 16 * 1024 * 1024 - 24];
+    payload[0] = 0xf0;
+    *payload.last_mut().unwrap() = 0xf7;
+    bank.accept(MidiEvent {
+        tick: 0,
+        ordinal: 0,
+        data: payload,
+    })
+    .unwrap();
+    bank.commit(1, true).unwrap();
+    bank.record("next", profile).unwrap();
+    bank.accept(event(2, 0, &[144, 60, 90])).unwrap();
+    bank.accept(event(2, 1, &[144, 64, 90])).unwrap();
+    assert!(
+        bank.accept(event(3, 0, &[176, 2, 80]))
+            .unwrap_err()
+            .contains("payload")
+    );
+    bank.undo().unwrap();
+    bank.accept(event(3, 0, &[176, 2, 80])).unwrap();
+    bank.commit(4, false).unwrap();
+    assert!(
+        bank.source("next")
+            .unwrap()
+            .notes
+            .iter()
+            .all(|n| n.expression_events == [2])
+    );
+}

@@ -1,10 +1,12 @@
 //! Step-published history and explicitly committed phrase takes.
 
+use std::{collections::HashMap, sync::OnceLock};
+
 use crate::chance::Chance;
 use crate::octaves::Octaves;
 use crate::{
     Selection,
-    capture::{CapturedPhrase, MidiCapture, MidiEvent, Profile, Timebase},
+    capture::{CAPTURE_BYTES, CapturedPhrase, MidiCapture, MidiEvent, Profile, Timebase},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +34,8 @@ pub struct CaptureBank {
     selected_revision: usize,
     live_snapshot: Option<CapturedPhrase>,
     takes: Vec<Take>,
+    published_takes: Option<usize>,
+    pitch_orders: [OnceLock<Vec<usize>>; 2],
     history_floor: usize,
     history_compact_at: usize,
     pub pattern_position: usize,
@@ -91,6 +95,8 @@ impl CaptureBank {
             selected_revision: 0,
             live_snapshot: None,
             takes: Vec::new(),
+            published_takes: None,
+            pitch_orders: Default::default(),
             history_floor: 0,
             history_compact_at: 4096,
             pattern_position: 0,
@@ -140,8 +146,11 @@ impl CaptureBank {
             .recording
             .as_mut()
             .ok_or("record before accepting MIDI")?;
+        let remaining = CAPTURE_BYTES - self.takes.iter().map(|t| t.retained_bytes).sum::<usize>();
         if let CaptureMode::History(capacity) = self.mode {
-            if capture.event_count() >= self.history_compact_at {
+            if capture.event_count() >= self.history_compact_at
+                || capture.bytes_after(&event) > remaining
+            {
                 self.history_floor = capture.compact_history(capacity, self.history_floor);
                 let retained = capture.event_count();
                 self.history_compact_at = (retained + 4096).min(1_000_000);
@@ -149,6 +158,9 @@ impl CaptureBank {
                     return Err("live history window reached its retained event limit");
                 }
             }
+        }
+        if capture.bytes_after(&event) > remaining {
+            return Err("capture payload and expression references exceed 16 MiB");
         }
         capture.accept(event, None)
     }
@@ -159,12 +171,12 @@ impl CaptureBank {
             .as_ref()
             .expect("validated recording")
             .check_end(tick)?;
-        let phrase = self
-            .recording
-            .take()
-            .expect("validated recording")
-            .finish(tick)?;
-        self.takes.push(Take { phrase, overdub });
+        let capture = self.recording.take().expect("validated recording");
+        self.takes.push(Take {
+            retained_bytes: capture.retained_bytes,
+            phrase: capture.finish(tick)?,
+            overdub,
+        });
         self.live_snapshot = None;
         Ok(())
     }
@@ -172,6 +184,8 @@ impl CaptureBank {
     pub fn undo(&mut self) -> Result<(), &'static str> {
         self.check_control("undo")?;
         self.takes.pop();
+        self.published_takes = None;
+        self.pitch_orders = Default::default();
         Ok(())
     }
 
@@ -183,6 +197,8 @@ impl CaptureBank {
             self.revision += 1;
         }
         self.published.clear();
+        self.published_takes = None;
+        self.pitch_orders = Default::default();
         self.last_selected = None;
         self.pattern_position = 0;
     }
@@ -199,6 +215,8 @@ impl CaptureBank {
         self.live_snapshot = None;
         self.takes.clear();
         self.published.clear();
+        self.published_takes = None;
+        self.pitch_orders = Default::default();
         self.last_selected = None;
         self.pattern_position = 0;
         self.revision += 1;
@@ -215,6 +233,10 @@ impl CaptureBank {
     }
 
     pub fn publish_step(&mut self) {
+        if self.mode == CaptureMode::Phrase && self.published_takes == Some(self.takes.len()) {
+            return;
+        }
+        self.published_takes = Some(self.takes.len());
         let mut notes = Vec::new();
         for take in &self.takes {
             if !take.overdub {
@@ -240,6 +262,7 @@ impl CaptureBank {
             }
         }
         if notes != self.published {
+            self.pitch_orders = Default::default();
             self.published = notes;
             self.revision += 1;
         }
@@ -251,6 +274,14 @@ impl CaptureBank {
         step: i64,
     ) -> Result<Option<BankNote>, &'static str> {
         self.publish_step();
+        self.select_published(chance, step)
+    }
+
+    pub(crate) fn select_published(
+        &mut self,
+        chance: &Chance,
+        step: i64,
+    ) -> Result<Option<BankNote>, &'static str> {
         if self.published.is_empty() {
             self.last_selected = None;
             self.pattern_position = 0;
@@ -322,41 +353,51 @@ impl CaptureBank {
         if self.octaves.offsets.is_empty() {
             return Err("octave offsets must not be empty");
         }
-        let mut ordered = self.published.clone();
-        match selection {
-            Selection::Ascending | Selection::Descending => {
-                let mut keyed = Vec::new();
-                for reference in ordered {
-                    let phrase = self.source(&reference.capture_id)?;
-                    let note = phrase
-                        .notes
-                        .iter()
-                        .find(|n| n.note_id == reference.note_id)
-                        .ok_or("source note is missing")?;
-                    let key = i32::from(note.key)
-                        * if *selection == Selection::Descending {
-                            -1
-                        } else {
-                            1
-                        };
-                    keyed.push((key, reference));
-                }
-                keyed.sort_by(|a, b| {
-                    (a.0, &a.1.capture_id, &a.1.note_id).cmp(&(b.0, &b.1.capture_id, &b.1.note_id))
-                });
-                ordered = keyed.into_iter().map(|(_, r)| r).collect();
-            }
-            Selection::ReversePlayed => ordered.reverse(),
-            _ => {}
-        }
         let reverse = matches!(selection, Selection::Descending | Selection::ReversePlayed);
+        let order = &self.pitch_orders[usize::from(reverse)];
+        let pitch_order = if matches!(selection, Selection::Ascending | Selection::Descending) {
+            if order.get().is_none() {
+                let mut keys = HashMap::new();
+                for reference in &self.published {
+                    if !keys.contains_key(reference.capture_id.as_str()) {
+                        let phrase = self.source(&reference.capture_id)?;
+                        keys.insert(
+                            reference.capture_id.as_str(),
+                            phrase
+                                .notes
+                                .iter()
+                                .map(|n| (n.note_id.as_str(), n.key))
+                                .collect::<HashMap<_, _>>(),
+                        );
+                    }
+                }
+                let mut keyed = Vec::with_capacity(self.published.len());
+                for (i, reference) in self.published.iter().enumerate() {
+                    let key = keys[reference.capture_id.as_str()]
+                        .get(reference.note_id.as_str())
+                        .ok_or("source note is missing")?;
+                    let pitch = i32::from(*key) * if reverse { -1 } else { 1 };
+                    keyed.push((pitch, &reference.capture_id, &reference.note_id, i));
+                }
+                keyed.sort_unstable();
+                order.get_or_init(|| keyed.into_iter().map(|(_, _, _, i)| i).collect());
+            }
+            order.get()
+        } else {
+            None
+        };
         Ok(self
             .octaves
-            .indices(ordered.len(), reverse)?
+            .indices(self.published.len(), reverse)?
             .into_iter()
             .map(|(i, j)| BankNote {
                 octave_index: j,
-                ..ordered[i].clone()
+                ..self.published[match pitch_order {
+                    Some(indices) => indices[i],
+                    None if reverse => self.published.len() - 1 - i,
+                    None => i,
+                }]
+                .clone()
             })
             .collect())
     }
@@ -388,6 +429,7 @@ impl CaptureBank {
 }
 
 struct Take {
+    retained_bytes: usize,
     phrase: CapturedPhrase,
     overdub: bool,
 }

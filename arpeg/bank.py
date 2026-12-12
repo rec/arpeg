@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import cached_property
 from typing import Literal
 
 from pydantic import BaseModel, Field, field_validator
@@ -16,7 +17,7 @@ from ufor.arpeggiator_capture import CapturedPhrase
 from ufor.events import MidiEvent
 from ufor.time import Timebase
 
-from .capture import MidiCapture, MidiCaptureProfile
+from .capture import CAPTURE_BYTES, MidiCapture, MidiCaptureProfile
 from .chance import interval_rank, transition_rank
 from .octaves import expanded_indices
 
@@ -53,6 +54,8 @@ class CaptureBank(BaseModel):
     history_compact_at: int = 4096
     pattern_position: int = 0
     choice_count: int = 0
+    _pitch_orders: dict[str, list[BankNote]] = {}
+    _published_takes: int = -1
 
     @field_validator("selection")
     @classmethod
@@ -77,9 +80,10 @@ class CaptureBank(BaseModel):
     def accept(self, event: MidiEvent, note_id: str | None = None) -> None:
         if self.recording is None:
             raise ValueError("record before accepting MIDI")
-        if (
-            self.mode == "history"
-            and len(self.recording.events) >= self.history_compact_at
+        remaining = CAPTURE_BYTES - sum(t.retained_bytes for t in self.takes)
+        if self.mode == "history" and (
+            len(self.recording.events) >= self.history_compact_at
+            or self.recording.bytes_after(event) > remaining
         ):
             self.history_floor = self.recording.compact_history(
                 self.history_size, self.history_floor
@@ -88,6 +92,8 @@ class CaptureBank(BaseModel):
             self.history_compact_at = min(1_000_000, retained + 4096)
             if retained >= 1_000_000:
                 raise ValueError("live history window reached its retained event limit")
+        if self.recording.bytes_after(event) > remaining:
+            raise ValueError("capture payload and expression references exceed 16 MiB")
         self.recording.accept(event, note_id)
 
     def advance(self, through_tick: int) -> None:
@@ -112,6 +118,8 @@ class CaptureBank(BaseModel):
     def undo_last_capture(self) -> None:
         self.check_control("undo")
         self.takes.pop()
+        self._published_takes = -1
+        self._pitch_orders.clear()
 
     def check_control(self, command: str) -> None:
         """Validate a capture edit before emitting due playback events."""
@@ -138,6 +146,8 @@ class CaptureBank(BaseModel):
         if self.published:
             self.revision += 1
         self.published.clear()
+        self._pitch_orders.clear()
+        self._published_takes = -1
         self.last_selected = None
         self.pattern_position = 0
 
@@ -149,12 +159,17 @@ class CaptureBank(BaseModel):
         self.history_floor = len(self.recording.segments)
         self.live_snapshot = None
         self.published.clear()
+        self._pitch_orders.clear()
+        self._published_takes = -1
         self.last_selected = None
         self.pattern_position = 0
         self.revision += 1
 
     def publish_step(self) -> list[BankNote]:
         """Apply pending edits once at the next rhythm opportunity."""
+        if self.mode == "phrase" and self._published_takes == len(self.takes):
+            return self.published.copy()
+        self._published_takes = len(self.takes)
         notes: list[BankNote] = []
         for take in self.takes:
             if take.update == "replace":
@@ -173,6 +188,7 @@ class CaptureBank(BaseModel):
                 )
             notes = notes[-self.history_size :]
         if notes != self.published:
+            self._pitch_orders.clear()
             self.published = notes
             self.revision += 1
         return self.published.copy()
@@ -181,8 +197,14 @@ class CaptureBank(BaseModel):
         self, step: int = 0, seed: int | None = None, name: str = ""
     ) -> BankNote | None:
         """Publish changes and choose one identified note for this step."""
-        bank = self.publish_step()
-        if not bank:
+        self.publish_step()
+        return self.select_published(step, seed, name)
+
+    def select_published(
+        self, step: int, seed: int | None, name: str
+    ) -> BankNote | None:
+        """Choose from the revision already published for this opportunity."""
+        if not self.published:
             self.last_selected = None
             self.pattern_position = 0
             return None
@@ -236,25 +258,34 @@ class CaptureBank(BaseModel):
                 if self.direction == "forward"
                 else list(reversed(self.published))
             )
+        elif selection in self._pitch_orders:
+            ordered = self._pitch_orders[selection]
         else:
+            keys = {
+                (c, n.note_id): n.key
+                for c in {r.capture_id for r in self.published}
+                for n in self.source(c).notes
+            }
 
             def order(ref: BankNote) -> tuple[int, str, str]:
-                note = next(
-                    n
-                    for n in self.source(ref.capture_id).notes
-                    if n.note_id == ref.note_id
-                )
-                if note.key is None:
+                key = keys[ref.capture_id, ref.note_id]
+                if key is None:
                     raise ValueError("MIDI selection requires a source key")
-                key = note.key if selection == "ascending" else -note.key
-                return (key, ref.capture_id, ref.note_id)
+                return (
+                    key if selection == "ascending" else -key,
+                    ref.capture_id,
+                    ref.note_id,
+                )
 
             ordered = sorted(self.published, key=order)
+            self._pitch_orders[selection] = ordered
         reverse = (
             selection == "descending"
             or selection == "played"
             and self.direction == "reverse"
         )
+        if self.octaves.offsets == [0] and len(ordered) <= 65_536:
+            return ordered.copy()
         return [
             ordered[i].model_copy(update={"octave_index": j})
             for i, j in expanded_indices(len(ordered), self.octaves, reverse)
@@ -275,3 +306,9 @@ class CaptureBank(BaseModel):
 class _Take(BaseModel, frozen=True):
     phrase: CapturedPhrase
     update: Literal["replace", "overdub"]
+
+    @cached_property
+    def retained_bytes(self) -> int:
+        return sum(
+            len(e.data) for e in self.phrase.events if isinstance(e, MidiEvent)
+        ) + 8 * sum(len(n.expression_events) for n in self.phrase.notes)

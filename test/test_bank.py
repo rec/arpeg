@@ -200,3 +200,38 @@ def test_live_history_step_selects_and_plays_a_completed_gesture() -> None:
         (208, [176, 2, 80]),
         (300, [128, 60, 10]),
     ]
+
+
+def test_phrase_budget_counts_expression_fanout_and_undo(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("arpeg.bank.CAPTURE_BYTES", 25)
+    bank = CaptureBank(mode="phrase")
+    profile = MidiCaptureProfile(overlap="independent")
+    bank.record("first", _timebase(), profile)
+    for ordinal, key in enumerate([60, 64]):
+        bank.accept(MidiEvent(tick=0, ordinal=ordinal, data=[144, key, 100]))
+    bank.accept(MidiEvent(tick=1, ordinal=0, data=[176, 2, 70]))
+    bank.commit(2, "overdub")
+    bank.record("next", _timebase(), profile)
+    bank = CaptureBank.model_validate_json(bank.model_dump_json())
+    event = MidiEvent(tick=3, ordinal=0, data=[144, 67, 100])
+    with pytest.raises(ValueError, match="payload"):
+        bank.accept(event)
+    bank.undo_last_capture()
+    bank.accept(event)
+    bank.clear()
+    bank.record("last", _timebase(), profile)
+    bank.accept(event)
+
+
+def test_history_reclaims_unreferenced_sysex_before_rejecting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("arpeg.bank.CAPTURE_BYTES", 10)
+    bank = CaptureBank(mode="history")
+    bank.record("live", _timebase(), MidiCaptureProfile())
+    for tick in range(5):
+        bank.accept(MidiEvent(tick=tick, ordinal=0, data=[240, 1, 2, 247]))
+    bank.advance(5)
+    assert [e.tick for e in bank.source("live").events] == [3, 4]

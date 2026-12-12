@@ -311,7 +311,7 @@ class LiveHistoryArpeggiator(BaseModel):
         if not allowed:
             self.ports.outcome(False)
             return []
-        selected = self.bank.select_step(self.step_index, self.seed, self.name)
+        selected = self.bank.select_published(self.step_index, self.seed, self.name)
         if selected is None:
             self.ports.outcome(False)
             return []

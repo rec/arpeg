@@ -2,6 +2,8 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+pub(crate) const CAPTURE_BYTES: usize = 16 * 1024 * 1024;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Overlap {
     Handoff,
@@ -102,6 +104,7 @@ struct Segment {
 }
 
 pub struct MidiCapture {
+    pub(crate) retained_bytes: usize,
     capture_id: String,
     timebase: Timebase,
     profile: Profile,
@@ -133,6 +136,7 @@ impl MidiCapture {
             controller_state.insert("bend".into(), EntryState::unknown());
         }
         Ok(Self {
+            retained_bytes: 0,
             capture_id: capture_id.into(),
             timebase,
             profile,
@@ -145,6 +149,19 @@ impl MidiCapture {
             discarded_notes: 0,
             advanced_through: None,
         })
+    }
+
+    pub(crate) fn bytes_after(&self, event: &MidiEvent) -> usize {
+        let channel = self.profile.channel;
+        let expression = match event.data.as_slice() {
+            [status, _] => *status == 0xd0 + channel,
+            [status, first, _] => {
+                (*status == 0xb0 + channel && *first == self.profile.breath_cc)
+                    || (*status == 0xe0 + channel && self.profile.track_bend)
+            }
+            _ => false,
+        };
+        self.retained_bytes + event.data.len() + if expression { 8 * self.active.len() } else { 0 }
     }
 
     pub fn accept(&mut self, event: MidiEvent, note_id: Option<&str>) -> Result<(), &'static str> {
@@ -182,6 +199,11 @@ impl MidiCapture {
                 return Err("simultaneous onsets require independent overlap");
             }
         }
+        let usage = self.bytes_after(&event);
+        if usage > CAPTURE_BYTES {
+            return Err("capture payload and expression references exceed 16 MiB");
+        }
+        self.retained_bytes = usage;
         let index = self.events.len();
         self.events.push(event);
         if !(0x80..0xf0).contains(&status) || status & 15 != self.profile.channel {
@@ -383,6 +405,12 @@ impl MidiCapture {
                 *index = indices[*index];
             }
         }
+        self.retained_bytes = self.events.iter().map(|e| e.data.len()).sum::<usize>()
+            + 8 * self
+                .segments
+                .iter()
+                .map(|s| s.expression_events.len())
+                .sum::<usize>();
         kept_before_floor
     }
 

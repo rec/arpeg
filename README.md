@@ -887,8 +887,15 @@ The same controls are available through `MidiPlayer.capture(time, command)` in
 Python, Rust, and WebAssembly. Python uses nanoseconds; Rust and WebAssembly use
 microseconds. The native hosts report recording status, published note count,
 and bank revision after commands. Recording is bounded to one million events
-between clears and 128 committed takes, including undo history. Undo frees a take
-slot; clear frees both budgets. Capture identities stay unique after undo and clear.
+between clears and 128 committed takes, including undo history. Capture
+identities stay unique after undo and clear.
+
+Each capture bank also allows 16 MiB for MIDI bytes and expression references.
+Each note receiving a controller sample costs eight additional bytes of this
+budget. Actual memory use includes object storage and snapshots. History evicts
+obsolete events automatically. Phrase undo frees the removed take's storage
+and slot. Clear resets the phrase budgets. If required data cannot fit,
+playback stops and reports the limit.
 The raw captured source remains in the bank, independent of rendered output.
 [Shared phrase traces](conformance/phrase.toml) cover replacement, overdub, undo,
 entry state, pause, boundary timing, and cleanup with coarse and frequent polling.

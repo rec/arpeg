@@ -9,6 +9,8 @@ from ufor.arpeggiator_capture import CapturedPhrase, EntryState, SourceNote
 from ufor.events import MidiEvent
 from ufor.time import Timebase
 
+CAPTURE_BYTES = 16 * 1024 * 1024
+
 
 class MidiCaptureProfile(BaseModel, frozen=True):
     """Interpret a MIDI channel's notes and channel expression."""
@@ -35,14 +37,42 @@ class MidiCapture(BaseModel):
     discarded_notes: int = 0
     advanced_through: int | None = None
     closed: bool = False
+    _retained_bytes: int = 0
 
     @model_validator(mode="after")
     def initial_state(self) -> Self:
+        self._count_bytes()
         if not self.controller_state:
             self.controller_state = {"breath": EntryState()}
             if self.profile.track_bend:
                 self.controller_state["bend"] = EntryState()
         return self
+
+    def _count_bytes(self) -> None:
+        self._retained_bytes = sum(len(e.data) for e in self.events) + 8 * sum(
+            len(n.expression_events) for n in self.segments
+        )
+
+    def bytes_after(self, event: MidiEvent) -> int:
+        """Charge one wire payload plus one index per expression recipient."""
+        data = event.data
+        profile = self.profile
+        expression = (
+            len(data) == 2
+            and data[0] == 0xD0 + profile.channel
+            or len(data) == 3
+            and (
+                data[0] == 0xB0 + profile.channel
+                and data[1] == profile.breath_cc
+                or data[0] == 0xE0 + profile.channel
+                and profile.track_bend
+            )
+        )
+        return (
+            self._retained_bytes
+            + len(data)
+            + (8 * len(self.active) if expression else 0)
+        )
 
     def accept(self, event: MidiEvent, note_id: str | None = None) -> None:
         """Append one wire event in (tick, ordinal) order."""
@@ -80,6 +110,9 @@ class MidiCapture(BaseModel):
                 and self.segments[-1].onset_tick == event.tick
             ):
                 raise ValueError("simultaneous onsets require independent overlap")
+        if (usage := self.bytes_after(event)) > CAPTURE_BYTES:
+            raise ValueError("capture payload and expression references exceed 16 MiB")
+        self._retained_bytes = usage
         index = len(self.events)
         self.events.append(event)
         if not 0x80 <= status < 0xF0 or status & 15 != self.profile.channel:
@@ -249,6 +282,7 @@ class MidiCapture(BaseModel):
             segment.expression_events = [indices[i] for i in segment.expression_events]
             segment.following_events = [indices[i] for i in segment.following_events]
             segment.entry_state = _remap_entry_state(segment.entry_state, indices)
+        self._count_bytes()
         return sum(i < floor for i in kept)
 
     def _close_cell(self, segment: _Segment, end: int) -> None:

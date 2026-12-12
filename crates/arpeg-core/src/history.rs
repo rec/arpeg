@@ -353,7 +353,7 @@ impl HistoryArpeggiator {
             self.ports.outcome(false);
             return Ok(());
         }
-        let Some(note) = self.bank.select_step(&self.chance, self.step_index)? else {
+        let Some(note) = self.bank.select_published(&self.chance, self.step_index)? else {
             self.ports.outcome(false);
             return Ok(());
         };
