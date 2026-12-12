@@ -24,7 +24,7 @@ envelfo = [
     "envelfo",
 ]
 midi = [
-    "middy>=0.2.0",
+    "middy>=0.3.1",
 ]
 
 [project.scripts]
@@ -36,7 +36,7 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
-    "middy>=0.2.0",
+    "middy>=0.3.1",
     "pytest>=9.2.0",
     "pyupgrade>=3.21.2",
     "ruff>=0.17.6",
