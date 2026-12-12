@@ -249,13 +249,12 @@ struct TimedEvent<'a> {
 }
 
 fn round_tick(beat: Beat, ticks_per_beat: u16) -> Result<u32, String> {
-    let scaled = beat * i64::from(ticks_per_beat);
-    let numerator = *scaled.numer();
-    let denominator = *scaled.denom();
+    let numerator = i128::from(*beat.numer()) * i128::from(ticks_per_beat);
+    let denominator = i128::from(*beat.denom());
     let whole = numerator / denominator;
     let remainder = numerator % denominator;
     let rounded = whole
-        + i64::from(
+        + i128::from(
             remainder * 2 > denominator || (remainder * 2 == denominator && whole % 2 != 0),
         );
     u32::try_from(rounded).map_err(|_| "output MIDI tick is out of range".into())

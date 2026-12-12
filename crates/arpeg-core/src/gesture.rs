@@ -1,5 +1,6 @@
 //! Place completed MIDI gestures while keeping their expression independent.
 
+use crate::time_math::{OVERFLOW, add, div, mul};
 use num_rational::Ratio;
 
 use crate::capture::{CapturedPhrase, MidiEvent, SourceNote};
@@ -82,7 +83,11 @@ pub fn render(
             .iter()
             .find(|note| note.note_id == placement.note_id)
             .ok_or("placement references an unknown source note")?;
-        let source_gate_ticks = Tick::from_integer(note.gate_end_tick - note.onset_tick);
+        let source_gate_ticks = Tick::from_integer(
+            note.gate_end_tick
+                .checked_sub(note.onset_tick)
+                .ok_or(OVERFLOW)?,
+        );
         let output_gate = placement.gate.unwrap_or(source_gate_ticks);
         if output_gate < Tick::from_integer(0) {
             return Err("output gate must be nonnegative");
@@ -91,17 +96,18 @@ pub fn render(
             return Err("original timing requires the source gate");
         }
         let units_per_tick = if timing == Timing::Fit && source_gate_ticks > Tick::from_integer(0) {
-            output_gate / source_gate_ticks
+            div(output_gate, source_gate_ticks)?
         } else {
             Tick::from_integer(1)
         };
         let next_onset = placements.get(position + 1).map(|next| next.onset);
-        let clipped = overlap == OverlapPolicy::Handoff
-            && next_onset.is_some_and(|next| next < placement.onset + output_gate);
+        let planned_end = add(placement.onset, output_gate)?;
+        let clipped =
+            overlap == OverlapPolicy::Handoff && next_onset.is_some_and(|next| next < planned_end);
         let end = if clipped {
             next_onset.expect("clipped placement has a successor")
         } else {
-            placement.onset + output_gate
+            planned_end
         };
         let mut controls = Vec::new();
         for &index in &note.expression_events {
@@ -110,8 +116,8 @@ pub fn render(
                 .get(index)
                 .ok_or("missing expression event")?
                 .tick;
-            let at = placement.onset
-                + Tick::from_integer(source_tick - note.onset_tick) * units_per_tick;
+            let delta = source_tick.checked_sub(note.onset_tick).ok_or(OVERFLOW)?;
+            let at = add(placement.onset, mul(delta.into(), units_per_tick)?)?;
             if at < end {
                 controls.push((index, at));
             }
@@ -190,7 +196,13 @@ pub fn reorder(
             onset: at,
             gate: None,
         });
-        at += note.cell_end_tick - note.onset_tick;
+        at = add(
+            at,
+            note.cell_end_tick
+                .checked_sub(note.onset_tick)
+                .ok_or(OVERFLOW)?
+                .into(),
+        )?;
     }
     render(
         phrase,

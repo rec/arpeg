@@ -1,5 +1,9 @@
 use std::io::{self, Write};
 use std::path::Path;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{SystemTime, UNIX_EPOCH};
 use std::{env, fs, process};
 
@@ -111,12 +115,17 @@ fn run() -> Result<(), String> {
             if !pairs.remainder().is_empty() {
                 return Err("play options require a value".into());
             }
+            let stopped = Arc::new(AtomicBool::new(false));
+            let signal = Arc::clone(&stopped);
+            ctrlc::set_handler(move || signal.store(true, Ordering::Release))
+                .map_err(|e| e.to_string())?;
             play(
                 profile,
                 source,
                 destination,
                 bpm,
                 PlayOptions {
+                    stopped,
                     mode,
                     clock_source,
                     timeout_us,
@@ -125,6 +134,12 @@ fn run() -> Result<(), String> {
                     output_burst_bytes,
                 },
                 transport_worker()?,
+                |commands, failure| {
+                    // This CLI runs one session. Only it owns process stdin.
+                    std::thread::spawn(move || {
+                        arpeg_midi::live::read_commands(io::stdin().lock(), &commands, &failure);
+                    });
+                },
             )?;
         }
         _ => {

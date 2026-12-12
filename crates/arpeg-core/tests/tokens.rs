@@ -221,9 +221,9 @@ fn conditional_passes_follow_transport_through_silence_and_chord_edits() {
         engine.advance(Beat::new(1, 4)).unwrap();
         engine.press(Beat::new(1, 3), 1000, 5000, 42).unwrap();
         if seek {
-            engine.relocate(Beat::new(2, 3));
+            engine.relocate(Beat::new(2, 3)).unwrap();
         } else {
-            engine.pause(Beat::new(2, 3));
+            engine.pause(Beat::new(2, 3)).unwrap();
         }
         let events = engine.advance(Beat::new(3, 4)).unwrap();
         assert_eq!(events.len(), 1);
@@ -363,11 +363,11 @@ fn finite_cycles_follow_transport_through_silent_passes_and_chord_edits() {
                 .count(),
             2
         );
-        engine.relocate(Beat::new(3, 4));
+        engine.relocate(Beat::new(3, 4)).unwrap();
         assert!(engine.advance(Beat::from_integer(1)).unwrap().is_empty());
-        engine.relocate(Beat::from_integer(0));
+        engine.relocate(Beat::from_integer(0)).unwrap();
         assert_eq!(engine.advance(Beat::from_integer(0)).unwrap()[0].value, 43);
-        engine.pause(Beat::from_integer(1));
+        engine.pause(Beat::from_integer(1)).unwrap();
         assert!(engine.advance(Beat::from_integer(2)).unwrap().is_empty());
     }
 }
@@ -400,9 +400,9 @@ fn transport_finds_the_next_grooved_start() {
             .unwrap();
             engine.press(Beat::from_integer(0), 1000, 5000, 42).unwrap();
             if seek {
-                engine.relocate(at);
+                engine.relocate(at).unwrap();
             } else {
-                engine.pause(at);
+                engine.pause(at).unwrap();
             }
             let events: Vec<_> = engine
                 .advance(start)
@@ -515,9 +515,9 @@ fn transport_keeps_absolute_interval_phase_with_existing_selector_resets() {
         }
         engine.advance(0.into()).unwrap();
         if seek {
-            engine.relocate(Beat::new(5, 8));
+            engine.relocate(Beat::new(5, 8)).unwrap();
         } else {
-            engine.pause(Beat::new(5, 8));
+            engine.pause(Beat::new(5, 8)).unwrap();
         }
         assert_eq!(
             engine

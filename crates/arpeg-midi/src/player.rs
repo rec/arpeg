@@ -202,16 +202,16 @@ impl MidiPlayer {
                 {
                     return Ok(Vec::new());
                 }
-                let tick = player.elapsed(at_us);
+                let tick = player.elapsed(at_us)?;
                 if player.clock.accept(tick, data)? {
                     let at = player.clock.beat;
                     return Ok(match &mut player.engine {
                         Engine::Held(e) => {
-                            let events = e.relocate(at);
+                            let events = e.relocate(at)?;
                             player.note_messages(&events)?
                         }
                         Engine::History(e) => {
-                            let events = e.relocate(at, tick);
+                            let events = e.relocate(at, tick)?;
                             player.history_messages(&events)?
                         }
                     });
@@ -232,9 +232,9 @@ impl MidiPlayer {
             {
                 return Ok(Vec::new());
             }
-            let tick = player.elapsed(at_us);
+            let tick = player.elapsed(at_us)?;
             let was_active = player.clock.active();
-            let at = player.clock.advance(tick);
+            let at = player.clock.advance(tick)?;
             let mut output = if was_active && !player.clock.active() {
                 player.pause(tick)?
             } else {
@@ -264,7 +264,11 @@ impl MidiPlayer {
                 }
                 Engine::History(e) => {
                     let tick = tick
-                        .max(e.capture_to + i64::from(e.inclusive))
+                        .max(
+                            e.capture_to
+                                .checked_add(i64::from(e.inclusive))
+                                .ok_or("capture time overflow")?,
+                        )
                         .max(player.input_tick);
                     let events = if player.clock.active() && at > e.processed_to {
                         e.before(at, tick)?
@@ -331,14 +335,14 @@ impl MidiPlayer {
             release: false,
         };
         if self.origin_us.is_some() {
-            let tick = self.elapsed(host_us);
+            let tick = self.elapsed(host_us)?;
             let was_active = self.clock.active();
-            let at = self.clock.advance(tick);
+            let at = self.clock.advance(tick)?;
             scheduled.release = was_active && !self.clock.active();
             if scheduled.release {
                 match &mut self.engine {
-                    Engine::Held(e) => scheduled.notes = e.pause(at),
-                    Engine::History(e) => scheduled.history = e.pause(at, tick),
+                    Engine::Held(e) => scheduled.notes = e.pause(at)?,
+                    Engine::History(e) => scheduled.history = e.pause(at, tick)?,
                 }
             } else if self.clock.active() {
                 match &mut self.engine {
@@ -350,7 +354,7 @@ impl MidiPlayer {
             }
         }
         if let Some(bpm) = tempo {
-            let tick = self.elapsed(host_us);
+            let tick = self.elapsed(host_us)?;
             self.clock.set_tempo(tick, bpm)?;
         }
         scheduled.active = self.clock.active();
@@ -470,8 +474,8 @@ impl MidiPlayer {
     pub fn clear(&mut self, at_us: i64) -> Result<Vec<Vec<u8>>, &'static str> {
         self.output_transaction(|player| {
             let mut output = player.advance(at_us)?;
-            let tick = player.elapsed(at_us);
-            let at = player.clock.advance(tick);
+            let tick = player.elapsed(at_us)?;
+            let at = player.clock.advance(tick)?;
             output.extend(match &mut player.engine {
                 Engine::Held(e) => {
                     let events = e.clear(at)?;
@@ -510,14 +514,22 @@ impl MidiPlayer {
                 .check_record_budget(self.expression.len())
                 .map_err(CommandError::Rejected)?;
         }
-        let capture_to = engine.capture_to + i64::from(engine.inclusive);
+        let capture_to = engine
+            .capture_to
+            .checked_add(i64::from(engine.inclusive))
+            .ok_or(CommandError::Playback("capture time overflow"))?;
         self.output_transaction(|player| {
             let tick = player
-                .elapsed(at_us)
-                .max(player.input_tick + 1)
+                .elapsed(at_us)?
+                .max(
+                    player
+                        .input_tick
+                        .checked_add(1)
+                        .ok_or("capture time overflow")?,
+                )
                 .max(capture_to);
             let was_active = player.clock.active();
-            let at = player.clock.advance(player.wall_us);
+            let at = player.clock.advance(player.wall_us)?;
             let mut output = if was_active && !player.clock.active() {
                 player.pause(tick)?
             } else {
@@ -594,9 +606,9 @@ impl MidiPlayer {
             None
         };
         self.output_transaction(|player| {
-            let tick = player.elapsed(at_us);
+            let tick = player.elapsed(at_us)?;
             let was_active = player.clock.active();
-            let at = player.clock.advance(tick);
+            let at = player.clock.advance(tick)?;
             let mut output = if was_active && !player.clock.active() {
                 player.pause(tick)?
             } else {
@@ -671,8 +683,8 @@ impl MidiPlayer {
     /// Halt transport and release owned output. Continue resumes the existing bank.
     pub fn stop(&mut self, at_us: i64) -> Result<Vec<Vec<u8>>, &'static str> {
         self.output_transaction(|player| {
-            let tick = player.elapsed(at_us);
-            player.clock.halt(tick);
+            let tick = player.elapsed(at_us)?;
+            player.clock.halt(tick)?;
             player.pause(tick)
         })
     }
@@ -699,7 +711,7 @@ impl MidiPlayer {
         let cancelled = self.scheduled.take().is_some();
         let mut output = match &mut self.engine {
             Engine::Held(e) => {
-                let events = e.pause(self.clock.beat);
+                let events = e.pause(self.clock.beat)?;
                 if cancelled {
                     Vec::new()
                 } else {
@@ -707,7 +719,7 @@ impl MidiPlayer {
                 }
             }
             Engine::History(e) => {
-                let events = e.pause(self.clock.beat, capture_tick);
+                let events = e.pause(self.clock.beat, capture_tick)?;
                 if cancelled {
                     Vec::new()
                 } else {
@@ -977,10 +989,12 @@ impl MidiPlayer {
         }
     }
 
-    fn elapsed(&mut self, at_us: i64) -> i64 {
+    fn elapsed(&mut self, at_us: i64) -> Result<i64, &'static str> {
         let origin = *self.origin_us.get_or_insert(at_us);
         self.clock.initialize(0);
-        self.wall_us = self.wall_us.max(at_us - origin);
-        self.wall_us
+        self.wall_us = self
+            .wall_us
+            .max(at_us.checked_sub(origin).ok_or("host time overflow")?);
+        Ok(self.wall_us)
     }
 }

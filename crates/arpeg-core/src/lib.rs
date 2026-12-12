@@ -19,11 +19,25 @@ pub mod marked_sample;
 pub mod octaves;
 pub mod ports;
 pub mod rhythm;
+mod time_math;
 pub mod timing_ports;
 pub mod token;
 pub mod tuning;
 
 pub type Beat = Ratio<i64>;
+
+/// Parse signed components and normalize before checking the reduced beat.
+pub fn parse_ratio(text: &str) -> Result<Beat, &'static str> {
+    let (n, d) = text.split_once('/').unwrap_or((text, "1"));
+    let n = n.parse::<i64>().map_err(|_| "invalid rational numerator")?;
+    let d = d
+        .parse::<i64>()
+        .map_err(|_| "invalid rational denominator")?;
+    if d == 0 {
+        return Err("rational denominator must not be zero");
+    }
+    time_math::narrow(Ratio::new(i128::from(n), i128::from(d)))
+}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Selection {
@@ -182,7 +196,7 @@ pub fn render_held<'a>(
     if through < Beat::from_integer(0) {
         return Err("render horizon must be nonnegative");
     }
-    if rhythm.position(through).0 > 1_000_000 {
+    if rhythm.position(through)?.0 > 1_000_000 {
         return Err("file rendering exceeds one million rhythm steps");
     }
     let mut occurrences = Vec::new();
@@ -221,16 +235,16 @@ pub fn render_held<'a>(
         if active.is_empty() && changes.peek().is_none() {
             break;
         }
-        let decision = rhythm.decide_step(index, gate, &patterns);
+        let decision = rhythm.decide_step(index, gate, &patterns)?;
         let step = decision.duration;
         index += 1;
         if active.is_empty() {
             previous_key = None;
-            at += step;
+            at = time_math::deadline(at, step)?;
             continue;
         }
         if decision.repeats == 0 {
-            at += step;
+            at = time_math::deadline(at, step)?;
             continue;
         }
         let selected = previous_key
@@ -238,7 +252,7 @@ pub fn render_held<'a>(
             .or_else(|| active.first())
             .expect("nonempty bank");
         previous_key = Some(*selected);
-        let mut gate_end = at + decision.gate;
+        let mut gate_end = time_math::add(at, decision.gate)?;
         if let Some(end) = empty.get(empty.partition_point(|t| *t <= at)) {
             gate_end = gate_end.min(*end);
         }
@@ -251,7 +265,7 @@ pub fn render_held<'a>(
             onset: at,
             gate_end,
         });
-        at += step;
+        at = time_math::deadline(at, step)?;
     }
     Ok(occurrences)
 }

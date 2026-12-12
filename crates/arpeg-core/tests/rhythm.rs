@@ -1,6 +1,65 @@
 use arpeg_core::{Beat, rhythm::Rhythm};
 use serde_json::Value;
 
+#[test]
+fn large_ratios_reduce_before_narrowing() {
+    use arpeg_core::{
+        clock::{ClockMode, TransportClock},
+        parse_ratio,
+    };
+    assert_eq!(
+        parse_ratio("-9223372036854775808/-2"),
+        Ok((1_i64 << 62).into())
+    );
+    assert!(parse_ratio("-9223372036854775808/-1").is_err());
+    assert!(parse_ratio("1/-9223372036854775808").is_err());
+    let mut clock = TransportClock::new(ClockMode::Internal, 1000, 100).unwrap();
+    clock.initialize(0);
+    assert_eq!(
+        clock.advance(10_000_000_000_000_000),
+        Ok(Beat::new(500_000_000_000, 3))
+    );
+}
+
+#[test]
+fn large_steps_advance_exactly_or_fail_without_wrapping() {
+    use arpeg_core::{
+        Bank, Selection,
+        chance::Chance,
+        engine::{Arpeggiator, Retrigger},
+        rhythm::{StepPatterns, grid_duration},
+        timing_ports::TimingPorts,
+        token::TokenPorts,
+    };
+    let step = Beat::from_integer(1_i64 << 62);
+    let swing = Beat::new(1, 2);
+    assert_eq!(grid_duration(step, swing, 0, None), Ok(step));
+    assert!(grid_duration(1.into(), swing, 0, Some(&[i64::MAX.into(), 1.into()])).is_err());
+    let rhythm = Rhythm::Grid {
+        step,
+        swing,
+        groove: None,
+    };
+    let patterns = StepPatterns {
+        gates: vec![2.into()],
+        ..Default::default()
+    };
+    assert!(rhythm.decide_step(0, 1.into(), &patterns).is_err());
+    let mut engine = Arpeggiator::new(
+        Bank::Held,
+        Selection::Played,
+        rhythm,
+        TokenPorts {
+            timing: TimingPorts::new(1.into(), 1.into()),
+        },
+        Retrigger::OnEmpty,
+        Chance::default(),
+    )
+    .unwrap();
+    engine.press(0.into(), 1, 1, 1).unwrap();
+    assert!(!engine.advance(0.into()).unwrap().is_empty());
+    assert!(engine.advance(step).is_err());
+}
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
 fn euclidean_rotations_match_canonical_masks() {
@@ -92,7 +151,7 @@ fn seeking_finds_swung_opportunities_instead_of_straight_grid_positions() {
         (Beat::new(3, 5), 3, Beat::new(5, 6)),
     ] {
         assert_eq!(
-            grid_position(Beat::new(1, 4), Beat::new(2, 3), at, None),
+            grid_position(Beat::new(1, 4), Beat::new(2, 3), at, None).unwrap(),
             (index, expected)
         );
     }

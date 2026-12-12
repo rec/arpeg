@@ -209,13 +209,13 @@ fn pause_preserves_captured_selection_and_seek_restarts_it() {
         capture_notes(&mut engine.bank, "chord", &[60, 64, 67], false);
         let first = engine.advance(Beat::from_integer(0), 300_000).unwrap();
         assert_eq!(first.iter().find(|e| e.data[0] == 144).unwrap().data[1], 60);
-        engine.pause(Beat::new(1, 8), 350_000);
+        engine.pause(Beat::new(1, 8), 350_000).unwrap();
         let second = engine.advance(Beat::new(1, 4), 400_000).unwrap();
         assert_eq!(
             second.iter().find(|e| e.data[0] == 144).unwrap().data[1],
             64
         );
-        engine.relocate(Beat::from_integer(0), 450_000);
+        engine.relocate(Beat::from_integer(0), 450_000).unwrap();
         let restarted = engine.advance(Beat::from_integer(0), 450_000).unwrap();
         assert_eq!(
             restarted.iter().find(|e| e.data[0] == 144).unwrap().data[1],

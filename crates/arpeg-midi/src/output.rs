@@ -1,8 +1,15 @@
 //! Optional byte budget and ownership of successfully sent MIDI notes.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 pub struct MidiDelivery {
+    stopped: Arc<AtomicBool>,
     bytes_per_second: Option<u64>,
     burst_bytes: usize,
     credit: u128,
@@ -12,11 +19,16 @@ pub struct MidiDelivery {
 }
 
 impl MidiDelivery {
-    pub fn new(bytes_per_second: Option<u64>, burst_bytes: usize) -> Result<Self, &'static str> {
+    pub fn new(
+        bytes_per_second: Option<u64>,
+        burst_bytes: usize,
+        stopped: Arc<AtomicBool>,
+    ) -> Result<Self, &'static str> {
         if bytes_per_second == Some(0) || burst_bytes == 0 {
             return Err("output rate and burst allowance must be positive");
         }
         Ok(Self {
+            stopped,
             bytes_per_second,
             burst_bytes,
             credit: 0,
@@ -54,6 +66,9 @@ impl MidiDelivery {
             self.updated_ns = Some(at_ns);
         }
         for message in messages {
+            if self.stopped.load(Ordering::Acquire) {
+                break;
+            }
             write(message)?;
             self.record(message);
         }
@@ -127,11 +142,32 @@ const OVERLOAD: &str = "MIDI output bandwidth exceeded; play session ended";
 
 #[cfg(test)]
 mod tests {
-    use super::MidiDelivery;
+    use super::{Arc, AtomicBool, MidiDelivery, Ordering};
+
+    #[test]
+    fn cancellation_after_a_write_still_releases_that_note() {
+        let stopped = Arc::new(AtomicBool::new(false));
+        let mut delivery = MidiDelivery::new(None, 64, Arc::clone(&stopped)).unwrap();
+        let mut sent = Vec::new();
+        delivery
+            .send(&[vec![0x90, 60, 90], vec![0x90, 62, 90]], 0, |m| {
+                sent.push(m.to_vec());
+                stopped.store(true, Ordering::Release);
+                Ok(())
+            })
+            .unwrap();
+        delivery
+            .cleanup(&[], |m| {
+                sent.push(m.to_vec());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(sent, [vec![0x90, 60, 90], vec![0x80, 60, 0]]);
+    }
 
     #[test]
     fn cleanup_releases_other_keys_after_a_failed_release() {
-        let mut delivery = MidiDelivery::new(None, 64).unwrap();
+        let mut delivery = MidiDelivery::new(None, 64, Default::default()).unwrap();
         delivery
             .send(&[vec![0x90, 60, 100], vec![0x91, 64, 100]], 0, |_| Ok(()))
             .unwrap();
@@ -152,7 +188,7 @@ mod tests {
 
     #[test]
     fn disabled_budget_preserves_dense_controller_samples() {
-        let mut delivery = MidiDelivery::new(None, 1).unwrap();
+        let mut delivery = MidiDelivery::new(None, 1, Default::default()).unwrap();
         let messages: Vec<_> = (0..256).map(|n| vec![0xb0, 2, (n % 128) as u8]).collect();
         let mut sent = Vec::new();
         delivery
@@ -167,7 +203,7 @@ mod tests {
     #[test]
     fn byte_credit_refills_exactly_with_elapsed_time() {
         for (at_ns, accepted) in [(999_999_999, false), (1_000_000_000, true)] {
-            let mut delivery = MidiDelivery::new(Some(3), 3).unwrap();
+            let mut delivery = MidiDelivery::new(Some(3), 3, Default::default()).unwrap();
             let messages = [vec![0xb0, 2, 64]];
             let mut sent = Vec::new();
             delivery
@@ -187,7 +223,7 @@ mod tests {
 
     #[test]
     fn long_idle_cannot_exceed_burst_or_restart_after_failure() {
-        let mut delivery = MidiDelivery::new(Some(3), 3).unwrap();
+        let mut delivery = MidiDelivery::new(Some(3), 3, Default::default()).unwrap();
         delivery.send(&[vec![0xf8]], 0, |_| Ok(())).unwrap();
         assert!(
             delivery
@@ -207,7 +243,7 @@ mod tests {
 
     #[test]
     fn refused_handoff_preserves_entry_group_and_releases_only_the_sent_note() {
-        let mut delivery = MidiDelivery::new(Some(3), 6).unwrap();
+        let mut delivery = MidiDelivery::new(Some(3), 6, Default::default()).unwrap();
         let mut sent = Vec::new();
         delivery
             .send(&[vec![0x90, 60, 100]], 0, |m| {
@@ -235,7 +271,7 @@ mod tests {
 
     #[test]
     fn cleanup_preserves_release_velocity_and_counts_velocity_zero_releases() {
-        let mut delivery = MidiDelivery::new(None, 64).unwrap();
+        let mut delivery = MidiDelivery::new(None, 64, Default::default()).unwrap();
         let mut sent = Vec::new();
         delivery
             .send(
@@ -269,7 +305,7 @@ mod tests {
 
     #[test]
     fn failed_send_is_not_recorded_as_owned() {
-        let mut delivery = MidiDelivery::new(None, 64).unwrap();
+        let mut delivery = MidiDelivery::new(None, 64, Default::default()).unwrap();
         let mut sent = Vec::new();
         delivery
             .send(&[vec![0x90, 60, 100]], 0, |m| {

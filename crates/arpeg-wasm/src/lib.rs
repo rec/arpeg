@@ -82,8 +82,7 @@ impl MidiPlayer {
                 return Err(JsValue::from_str("unsupported arpeggiator control port"));
             }
         };
-        let value = value
-            .parse()
+        let value = arpeg_core::parse_ratio(value)
             .map_err(|_| JsValue::from_str("control value must be an exact rational"))?;
         self.player
             .control(at_us, port, value)
@@ -228,11 +227,9 @@ impl TokenPlayer {
             "outside_in" => Selection::OutsideIn,
             _ => return Err(JsValue::from_str("unsupported token order")),
         };
-        let step: Beat = step
-            .parse()
+        let step: Beat = arpeg_core::parse_ratio(step)
             .map_err(|_| JsValue::from_str("step must be an exact rational"))?;
-        let gate: Beat = gate
-            .parse()
+        let gate: Beat = arpeg_core::parse_ratio(gate)
             .map_err(|_| JsValue::from_str("gate must be an exact rational"))?;
         let bank = if latch {
             Bank::LatchedReplace
@@ -246,7 +243,7 @@ impl TokenPlayer {
             values
                 .into_iter()
                 .map(|v| {
-                    v.parse::<Beat>().map_err(|_| {
+                    arpeg_core::parse_ratio(&v).map_err(|_| {
                         JsValue::from_str("step pattern multipliers must be exact rationals")
                     })
                 })
@@ -263,8 +260,7 @@ impl TokenPlayer {
             Rhythm::Grid {
                 groove: None,
                 step,
-                swing: swing
-                    .parse()
+                swing: arpeg_core::parse_ratio(swing)
                     .map_err(|_| JsValue::from_str("swing must be an exact rational"))?,
             },
             ports,

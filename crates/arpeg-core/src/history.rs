@@ -1,5 +1,6 @@
 //! Stepwise history and phrase selection with owned MIDI output for completed gestures.
 
+use crate::time_math::{OVERFLOW, add, div, mul};
 use std::collections::VecDeque;
 
 use crate::{
@@ -196,7 +197,17 @@ impl HistoryArpeggiator {
     }
 
     /// Cancel output at playback beat `at`, preserving the capture bank.
-    pub fn pause(&mut self, at: Beat, capture_tick: i64) -> Vec<RealizedEvent> {
+    pub fn pause(
+        &mut self,
+        at: Beat,
+        capture_tick: i64,
+    ) -> Result<Vec<RealizedEvent>, &'static str> {
+        (self.step_index, self.next_step) = crate::rhythm::grid_position(
+            self.step,
+            self.swing,
+            at.max(self.next_step),
+            self.groove.as_deref(),
+        )?;
         self.queue.clear();
         let output = self
             .sounding
@@ -213,24 +224,18 @@ impl HistoryArpeggiator {
         self.processed_to = at;
         self.capture_to = capture_tick;
         self.inclusive = true;
-        (self.step_index, self.next_step) = crate::rhythm::grid_position(
-            self.step,
-            self.swing,
-            at.max(self.next_step),
-            self.groove.as_deref(),
-        );
-        output
+        Ok(output)
     }
 
-    pub fn relocate(&mut self, at: Beat, tick: i64) -> Vec<RealizedEvent> {
-        let output = self.pause(at, tick);
+    pub fn relocate(&mut self, at: Beat, tick: i64) -> Result<Vec<RealizedEvent>, &'static str> {
+        let output = self.pause(at, tick)?;
         (self.step_index, self.next_step) =
-            crate::rhythm::grid_position(self.step, self.swing, at, self.groove.as_deref());
+            crate::rhythm::grid_position(self.step, self.swing, at, self.groove.as_deref())?;
         self.ports.cancel_pending();
         self.bank.last_selected = None;
         self.bank.pattern_position = 0;
         self.inclusive = false;
-        output
+        Ok(output)
     }
 
     fn process(
@@ -250,7 +255,7 @@ impl HistoryArpeggiator {
                 self.swing,
                 through,
                 self.groove.as_deref(),
-            );
+            )?;
             let due = index
                 .saturating_sub(self.step_index)
                 .saturating_add(i64::from(inclusive && onset == through));
@@ -281,19 +286,33 @@ impl HistoryArpeggiator {
                 let source_at = if through == self.processed_to {
                     Tick::from_integer(capture_tick)
                 } else {
-                    Tick::from_integer(self.capture_to)
-                        + Tick::from_integer(capture_tick - self.capture_to)
-                            * (deadline - self.processed_to)
-                            / (through - self.processed_to)
+                    add(
+                        self.capture_to.into(),
+                        mul(
+                            capture_tick
+                                .checked_sub(self.capture_to)
+                                .ok_or(OVERFLOW)?
+                                .into(),
+                            div(
+                                add(deadline, -self.processed_to)?,
+                                add(through, -self.processed_to)?,
+                            )?,
+                        )?,
+                    )?
                 };
+                let next_step = crate::time_math::deadline(
+                    self.next_step,
+                    crate::rhythm::grid_duration(
+                        self.step,
+                        self.swing,
+                        self.step_index,
+                        self.groove.as_deref(),
+                    )?,
+                )?;
+                let next_index = self.step_index.checked_add(1).ok_or(OVERFLOW)?;
                 self.play_step(deadline, source_at.floor().to_integer(), &mut output)?;
-                self.next_step += crate::rhythm::grid_duration(
-                    self.step,
-                    self.swing,
-                    self.step_index,
-                    self.groove.as_deref(),
-                );
-                self.step_index += 1;
+                self.next_step = next_step;
+                self.step_index = next_index;
             } else {
                 let event = self.queue.pop_front().expect("due gesture event");
                 if event.data[0] & 0xf0 == 0x90 && event.data[2] > 0 {
@@ -403,15 +422,18 @@ impl HistoryArpeggiator {
             &[Placement {
                 note_id: note.note_id.clone(),
                 onset: at,
-                gate: Some(
-                    crate::rhythm::grid_duration(
-                        self.step,
-                        self.swing,
-                        self.step_index,
-                        self.groove.as_deref(),
-                    ) * self.ports.gate
-                        * self.patterns.gates[self.step_index as usize % self.patterns.gates.len()],
-                ),
+                gate: Some(mul(
+                    mul(
+                        crate::rhythm::grid_duration(
+                            self.step,
+                            self.swing,
+                            self.step_index,
+                            self.groove.as_deref(),
+                        )?,
+                        self.ports.gate,
+                    )?,
+                    self.patterns.gates[self.step_index as usize % self.patterns.gates.len()],
+                )?),
             }],
             &[0],
             Timing::Fit,

@@ -1282,8 +1282,7 @@ fn parse_groove(rhythm: &toml::map::Map<String, toml::Value>) -> Result<Option<V
                 .iter()
                 .map(|v| match v {
                     toml::Value::Integer(v) => Ok(Beat::from_integer(*v)),
-                    toml::Value::String(v) => v
-                        .parse::<Beat>()
+                    toml::Value::String(v) => parse_ratio(v)
                         .map_err(|_| "groove weights must be exact rationals".to_owned()),
                     _ => Err("groove weights must be exact rationals".into()),
                 })
@@ -1323,15 +1322,5 @@ fn parse_gate(body: &toml::map::Map<String, toml::Value>) -> Result<Beat, String
 }
 
 fn parse_ratio(text: &str) -> Result<Beat, String> {
-    let (numerator, denominator) = text.split_once('/').unwrap_or((text, "1"));
-    let numerator = numerator
-        .parse::<i64>()
-        .map_err(|_| "invalid rational numerator")?;
-    let denominator = denominator
-        .parse::<i64>()
-        .map_err(|_| "invalid rational denominator")?;
-    if denominator == 0 {
-        return Err("rational denominator must not be zero".into());
-    }
-    Ok(Beat::new(numerator, denominator))
+    arpeg_core::parse_ratio(text).map_err(String::from)
 }

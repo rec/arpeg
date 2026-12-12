@@ -1,4 +1,5 @@
 //! Payload-independent bank, selection, rhythm, and occurrence lifecycle.
+use crate::time_math::{OVERFLOW, add, deadline, div, mul};
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 
@@ -393,26 +394,25 @@ impl<P: Processor> Arpeggiator<P> {
         Ok(output)
     }
 
-    pub fn pause(&mut self, at: Beat) -> Vec<P::Event> {
-        let output = self.release_all(at);
-        self.now = at;
+    pub fn pause(&mut self, at: Beat) -> Result<Vec<P::Event>, &'static str> {
         if self.next_step < at {
-            (self.step_index, self.next_step) = self.rhythm.position(at);
+            (self.step_index, self.next_step) = self.rhythm.position(at)?;
         }
-        output
+        self.now = at;
+        Ok(self.release_all(at))
     }
 
-    pub fn relocate(&mut self, at: Beat) -> Vec<P::Event> {
+    pub fn relocate(&mut self, at: Beat) -> Result<Vec<P::Event>, &'static str> {
+        (self.step_index, self.next_step) = self.rhythm.position(at)?;
         let output = self.release_all(at);
         self.ports.cancel_pending();
-        (self.step_index, self.next_step) = self.rhythm.position(at);
         self.now = at;
         self.previous_key = None;
         self.rising = true;
         self.pattern_position = 0;
         self.shuffle_order.clear();
         self.shuffle_position = 0;
-        output
+        Ok(output)
     }
 
     /// Release output and discard the input and selection bank.
@@ -486,7 +486,7 @@ impl<P: Processor> Arpeggiator<P> {
         inclusive: bool,
     ) -> Result<Vec<P::Event>, &'static str> {
         if through > self.next_step {
-            let (index, onset) = self.rhythm.position(through);
+            let (index, onset) = self.rhythm.position(through)?;
             let due = index
                 .saturating_sub(self.step_index)
                 .saturating_add(i64::from(inclusive && onset == through));
@@ -512,7 +512,9 @@ impl<P: Processor> Arpeggiator<P> {
                     self.step_index,
                     self.ports.timing().gate,
                     &self.patterns,
-                );
+                )?;
+                let next_step = deadline(self.next_step, decision.duration)?;
+                let next_index = self.step_index.checked_add(1).ok_or(OVERFLOW)?;
                 if admitted {
                     let hit = self.schedule_step(next, decision)?;
                     if !matches!(&self.rhythm, Rhythm::Pattern { steps, .. } if matches!(steps[self.step_index as usize % steps.len()], PatternStep::Tie { .. }))
@@ -520,12 +522,12 @@ impl<P: Processor> Arpeggiator<P> {
                         self.ports.timing_mut().outcome(hit);
                     }
                 }
-                self.next_step += decision.duration;
-                self.step_index += 1;
+                self.next_step = next_step;
+                self.step_index = next_index;
             }
             while self.pending.front().is_some_and(|attack| attack.at == next) {
                 let attack = self.pending.pop_front().expect("due attack");
-                self.attack(attack, &mut output);
+                self.attack(attack, &mut output)?;
             }
         }
         self.now = through;
@@ -617,7 +619,7 @@ impl<P: Processor> Arpeggiator<P> {
             if spacing <= Beat::from_integer(0) {
                 return Err("strum spacing must be positive");
             }
-            let interval = decision.duration / decision.repeats as i64;
+            let interval = div(decision.duration, (decision.repeats as i64).into())?;
             let mut attacks = Vec::new();
             let mut ranked = ordered.clone();
             ranked.sort_unstable_by_key(|n| self.selection_key(n, &Selection::Ascending));
@@ -636,7 +638,10 @@ impl<P: Processor> Arpeggiator<P> {
                 };
                 for j in 0..decision.repeats {
                     attacks.push(Attack {
-                        at: at + interval * j as i64 + spacing * i as i64,
+                        at: add(
+                            add(at, mul(interval, (j as i64).into())?)?,
+                            mul(spacing, (i as i64).into())?,
+                        )?,
                         note: *selected,
                         value,
                         accent: decision.accent,
@@ -662,18 +667,20 @@ impl<P: Processor> Arpeggiator<P> {
         else {
             return Ok(false);
         };
-        let interval = decision.duration / decision.repeats as i64;
-        self.pending.extend((0..decision.repeats).map(|i| Attack {
-            at: at + interval * i as i64,
-            note: selected,
-            value,
-            accent: decision.accent,
-            gate: if i == decision.repeats - 1 {
-                decision.final_gate
-            } else {
-                decision.gate
-            },
-        }));
+        let interval = div(decision.duration, (decision.repeats as i64).into())?;
+        for i in 0..decision.repeats {
+            self.pending.push_back(Attack {
+                at: add(at, mul(interval, (i as i64).into())?)?,
+                note: selected,
+                value,
+                accent: decision.accent,
+                gate: if i == decision.repeats - 1 {
+                    decision.final_gate
+                } else {
+                    decision.gate
+                },
+            });
+        }
         Ok(true)
     }
 
@@ -940,10 +947,14 @@ impl<P: Processor> Arpeggiator<P> {
         Some((selected, pitch_interval))
     }
 
-    fn attack(&mut self, attack: Attack<P::Value>, output: &mut Vec<P::Event>) {
+    fn attack(
+        &mut self,
+        attack: Attack<P::Value>,
+        output: &mut Vec<P::Event>,
+    ) -> Result<(), &'static str> {
         let at = attack.at;
         let selected = attack.note;
-        let end = at + attack.gate;
+        let end = add(at, attack.gate)?;
         for note in self
             .sounding
             .iter_mut()
@@ -988,6 +999,7 @@ impl<P: Processor> Arpeggiator<P> {
                 end,
             });
         }
+        Ok(())
     }
 
     fn selection_key(

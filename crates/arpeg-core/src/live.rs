@@ -127,22 +127,22 @@ impl LiveArpeggiator {
         Ok(events)
     }
 
-    pub fn pause(&mut self, at: Beat) -> Vec<OutputEvent> {
-        let mut events = self.engine.pause(at);
+    pub fn pause(&mut self, at: Beat) -> Result<Vec<OutputEvent>, &'static str> {
+        let mut events = self.engine.pause(at)?;
         for lane in &mut self.lanes {
-            events.extend(lane.pause(at));
+            events.extend(lane.pause(at)?);
         }
         events.sort_by_key(|e| e.at);
-        events
+        Ok(events)
     }
 
-    pub fn relocate(&mut self, at: Beat) -> Vec<OutputEvent> {
-        let mut events = self.engine.relocate(at);
+    pub fn relocate(&mut self, at: Beat) -> Result<Vec<OutputEvent>, &'static str> {
+        let mut events = self.engine.relocate(at)?;
         for lane in &mut self.lanes {
-            events.extend(lane.relocate(at));
+            events.extend(lane.relocate(at)?);
         }
         events.sort_by_key(|e| e.at);
-        events
+        Ok(events)
     }
 
     pub fn stop(&mut self, at: Beat) -> Result<Vec<OutputEvent>, &'static str> {

@@ -3,6 +3,7 @@
 use std::{
     collections::VecDeque,
     sync::{Arc, Mutex},
+    time::Instant,
 };
 
 #[derive(Clone, Copy)]
@@ -49,7 +50,7 @@ pub struct Inbox<T> {
 }
 
 struct Queued<T> {
-    items: VecDeque<(T, usize)>,
+    items: VecDeque<(Instant, T, usize)>,
     bytes: usize,
 }
 
@@ -66,8 +67,8 @@ impl<T> Inbox<T> {
         }
     }
 
-    /// Allocate retained payload only after reserving capacity; never wait for space.
-    pub fn put(&self, size: usize, value: impl FnOnce() -> T) {
+    /// Timestamp admission under the shared lock. Payloads are already owned.
+    pub fn put(&self, size: usize, value: T) {
         let mut failure = self.failure.0.lock().expect("input failure lock");
         if failure.is_some() {
             return;
@@ -80,44 +81,46 @@ impl<T> Inbox<T> {
             *failure = Some(format!("{} overflow; play session ended", self.label));
             return;
         }
-        state.items.push_back((value(), size));
+        state.items.push_back((Instant::now(), value, size));
         state.bytes += size;
     }
 
-    pub fn pop(&self) -> Result<Option<T>, String> {
+    pub fn pop(&self) -> Result<Option<(Instant, T)>, String> {
         let failure = self.failure.0.lock().expect("input failure lock");
         if let Some(reason) = failure.as_ref() {
             return Err(reason.clone());
         }
         let mut state = self.state.lock().expect("input queue lock");
-        Ok(state.items.pop_front().map(|(value, size)| {
+        Ok(state.items.pop_front().map(|(arrival, value, size)| {
             state.bytes -= size;
-            value
+            (arrival, value)
         }))
     }
 
-    /// Sample playback time and the number of packets queued by then.
-    pub fn watermark<Tick>(&self, clock: impl FnOnce() -> Tick) -> Result<(Tick, usize), String> {
+    /// Snapshot both queues at the same instant, before draining either.
+    pub fn watermark<U>(&self, commands: &Inbox<U>) -> Result<(Instant, usize, usize), String> {
+        if !Arc::ptr_eq(&self.failure, &commands.failure) {
+            return Err("queues must share an admission lock".into());
+        }
         let failure = self.failure.0.lock().expect("input failure lock");
         if let Some(reason) = failure.as_ref() {
             return Err(reason.clone());
         }
-        let state = self.state.lock().expect("input queue lock");
-        Ok((clock(), state.items.len()))
+        let count = self.state.lock().expect("input queue lock").items.len();
+        let commands = commands
+            .state
+            .lock()
+            .expect("command queue lock")
+            .items
+            .len();
+        Ok((Instant::now(), count, commands))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{Inbox, InputFailure, InputLimits};
-    use std::{
-        sync::{
-            Arc,
-            atomic::{AtomicUsize, Ordering},
-            mpsc,
-        },
-        thread,
-    };
+    use std::{sync::Arc, thread};
 
     #[test]
     fn draining_restores_count_and_bytes_in_fifo_order() {
@@ -130,43 +133,36 @@ mod tests {
             "MIDI input",
             Arc::new(InputFailure::default()),
         );
-        inbox.put(3, || 1);
-        inbox.put(2, || 2);
-        assert_eq!(inbox.pop().unwrap(), Some(1));
-        inbox.put(3, || 3);
-        assert_eq!(inbox.pop().unwrap(), Some(2));
-        assert_eq!(inbox.pop().unwrap(), Some(3));
+        inbox.put(3, 1);
+        inbox.put(2, 2);
+        assert_eq!(inbox.pop().unwrap().map(|(_, v)| v), Some(1));
+        inbox.put(3, 3);
+        assert_eq!(inbox.pop().unwrap().map(|(_, v)| v), Some(2));
+        assert_eq!(inbox.pop().unwrap().map(|(_, v)| v), Some(3));
         assert_eq!(inbox.pop().unwrap(), None);
     }
 
     #[test]
-    fn callback_timestamps_and_playback_cutoff_follow_queue_admission() {
-        let inbox = Inbox::new(InputLimits::default(), "MIDI input", Arc::default());
-        let now = AtomicUsize::new(20);
-        let clock = || now.fetch_add(1, Ordering::Relaxed);
-        thread::scope(|scope| {
-            let (started, wait_for_start) = mpsc::channel();
-            let (resume, wait_for_resume) = mpsc::channel();
-            let inbox = &inbox;
-            let note = scope.spawn(move || {
-                started.send(()).unwrap();
-                wait_for_resume.recv().unwrap();
-                inbox.put(1, || (clock(), "note"));
-            });
-            wait_for_start.recv().unwrap();
-            inbox.put(1, || (clock(), "clock"));
-            let cutoff = inbox.watermark(clock).unwrap();
-            resume.send(()).unwrap();
-            note.join().unwrap();
-            assert_eq!(cutoff, (21, 1));
-        });
-        assert_eq!(inbox.pop().unwrap(), Some((20, "clock")));
-        assert_eq!(inbox.watermark(clock).unwrap(), (23, 1));
-        assert_eq!(inbox.pop().unwrap(), Some((22, "note")));
+    fn commands_admitted_during_drain_wait_for_their_midi_batch() {
+        let failure = Arc::default();
+        let inbox = Inbox::new(InputLimits::default(), "MIDI input", Arc::clone(&failure));
+        let commands = Inbox::new(InputLimits::default(), "Console", failure);
+        inbox.put(1, "clock");
+        let (at, count, pending) = inbox.watermark(&commands).unwrap();
+        inbox.put(3, "note");
+        commands.put(6, "commit");
+        assert_eq!((count, pending), (1, 0));
+        let (arrival, value) = inbox.pop().unwrap().unwrap();
+        assert!(arrival <= at);
+        assert_eq!(value, "clock");
+        let (_, count, pending) = inbox.watermark(&commands).unwrap();
+        assert_eq!((count, pending), (1, 1));
+        assert!(inbox.pop().unwrap().unwrap().0 >= at);
+        assert_eq!(commands.pop().unwrap().unwrap().1, "commit");
     }
 
     #[test]
-    fn each_capacity_limit_latches_failure_before_allocating_payload() {
+    fn each_capacity_limit_latches_failure() {
         for (limits, sizes) in [
             (
                 InputLimits {
@@ -195,14 +191,11 @@ mod tests {
         ] {
             let failure = Arc::new(InputFailure::default());
             let inbox = Inbox::new(limits, "MIDI input", Arc::clone(&failure));
-            for (i, size) in sizes.iter().enumerate() {
-                inbox.put(*size, || {
-                    assert!(i + 1 < sizes.len(), "overflow payload allocated");
-                    1
-                });
+            for size in sizes {
+                inbox.put(size, 1);
             }
             assert!(inbox.pop().unwrap_err().contains("MIDI input overflow"));
-            inbox.put(1, || panic!("allocation after failure"));
+            inbox.put(1, 1);
             assert!(failure.check().is_err());
         }
     }
@@ -229,7 +222,7 @@ mod tests {
                 let inbox = Arc::clone(&inbox);
                 thread::spawn(move || {
                     for _ in 0..65 {
-                        inbox.put(1, || 1);
+                        inbox.put(1, 1);
                     }
                 })
             })

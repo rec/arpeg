@@ -13,7 +13,7 @@ use middy::transport::{
     subprocess::SubprocessOptions,
 };
 use std::{
-    io::{self, BufRead, Read},
+    io::{BufRead, Read},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -23,6 +23,7 @@ use std::{
 };
 
 pub struct PlayOptions {
+    pub stopped: Arc<AtomicBool>,
     pub mode: ClockMode,
     pub clock_source: Option<usize>,
     pub timeout_us: i64,
@@ -57,6 +58,9 @@ pub fn list_ports(worker: SubprocessOptions) -> Result<(), String> {
     Ok(())
 }
 
+/// Run one session. Set `options.stopped` to request shutdown between writes.
+/// After connection, `start_console` may start a command producer and must
+/// return promptly. The caller owns its lifetime and any signal handlers.
 pub fn play(
     profile: Profile,
     source_index: usize,
@@ -64,8 +68,10 @@ pub fn play(
     bpm: u32,
     options: PlayOptions,
     worker: SubprocessOptions,
+    start_console: impl FnOnce(Arc<Inbox<Option<String>>>, Arc<InputFailure>),
 ) -> Result<(), String> {
     let PlayOptions {
+        stopped,
         mode,
         clock_source,
         timeout_us,
@@ -73,8 +79,12 @@ pub fn play(
         output_bytes_per_second,
         output_burst_bytes,
     } = options;
-    let mut delivery =
-        MidiDelivery::new(output_bytes_per_second, output_burst_bytes).map_err(str::to_owned)?;
+    let mut delivery = MidiDelivery::new(
+        output_bytes_per_second,
+        output_burst_bytes,
+        Arc::clone(&stopped),
+    )
+    .map_err(str::to_owned)?;
     if limits.packets == 0 || limits.bytes == 0 || limits.max_message_bytes == 0 {
         return Err("input limits must be positive".into());
     }
@@ -119,7 +129,7 @@ pub fn play(
             } else {
                 InputSource::Both
             };
-            sender.put(data.len(), || (Instant::now(), data, source));
+            sender.put(data.len(), (data, source));
         })
         .map_err(|e| format!("connect MIDI source: {e}"))?;
     let clock_connection = if separate {
@@ -145,7 +155,7 @@ pub fn play(
                     let Packet::Bytes(data) = packet.packet else {
                         return;
                     };
-                    clock_sender.put(data.len(), || (Instant::now(), data, InputSource::Clock));
+                    clock_sender.put(data.len(), (data, InputSource::Clock));
                 })
                 .map_err(|e| format!("connect MIDI clock: {e}"))?,
         )
@@ -155,19 +165,12 @@ pub fn play(
     let mut output = output
         .connect(destination)
         .map_err(|e| format!("connect MIDI destination: {e}"))?;
-    let stopped = Arc::new(AtomicBool::new(false));
-    let signal = Arc::clone(&stopped);
-    ctrlc::set_handler(move || signal.store(true, Ordering::SeqCst)).map_err(|e| e.to_string())?;
     let commands = Arc::new(Inbox::new(
         CONSOLE_LIMITS,
         "Console input",
         Arc::clone(&failure),
     ));
-    let command_sender = Arc::clone(&commands);
-    let command_failure = Arc::clone(&failure);
-    thread::spawn(move || {
-        read_commands(io::stdin().lock(), &command_sender, &command_failure);
-    });
+    start_console(Arc::clone(&commands), Arc::clone(&failure));
     println!("Playing with {mode:?} clock. {COMMAND_HELP}");
     let origin = Instant::now();
     let elapsed = |now: Instant| {
@@ -189,9 +192,12 @@ pub fn play(
             if let Some(error) = output.worker_failure() {
                 return Err(format!("MIDI output worker: {error}"));
             }
-            let (through, count) = receiver.watermark(Instant::now)?;
+            let (through, count, pending) = receiver.watermark(&commands)?;
             for _ in 0..count {
-                let Some((arrival, data, source)) = receiver.pop()? else {
+                if stopped.load(Ordering::Acquire) {
+                    return failure.check();
+                }
+                let Some((arrival, (data, source))) = receiver.pop()? else {
                     break;
                 };
                 let parser = if matches!(source, InputSource::Clock) {
@@ -200,6 +206,9 @@ pub fn play(
                     &mut notes
                 };
                 for item in parser.feed(&data) {
+                    if stopped.load(Ordering::Acquire) {
+                        return failure.check();
+                    }
                     let data = decode_item(item, limits.max_message_bytes)?;
                     send(
                         &mut output,
@@ -211,8 +220,11 @@ pub fn play(
                     )?;
                 }
             }
-            for _ in 0..CONSOLE_LIMITS.packets {
-                let Some(command) = commands.pop()? else {
+            for _ in 0..pending {
+                if stopped.load(Ordering::Acquire) {
+                    return failure.check();
+                }
+                let Some((_, command)) = commands.pop()? else {
                     break;
                 };
                 let Some(command) = command.filter(|c| c != "quit") else {
@@ -229,6 +241,9 @@ pub fn play(
                 }
             }
             failure.check()?;
+            if stopped.load(Ordering::Acquire) {
+                break;
+            }
             send(
                 &mut output,
                 &mut delivery,
@@ -304,7 +319,7 @@ fn decode_item(item: DecodeItem, max_message_bytes: usize) -> Result<Vec<u8>, St
     Ok(data)
 }
 
-fn read_commands(
+pub fn read_commands(
     mut reader: impl BufRead,
     commands: &Inbox<Option<String>>,
     failure: &InputFailure,
@@ -326,7 +341,7 @@ fn read_commands(
             return;
         }
         if size == 0 {
-            commands.put(0, || None);
+            commands.put(0, None);
             return;
         }
         let Ok(line) = String::from_utf8(line) else {
@@ -337,7 +352,7 @@ fn read_commands(
         if command.is_empty() {
             continue;
         }
-        commands.put(size, || Some(command.to_owned()));
+        commands.put(size, Some(command.to_owned()));
         if command == "quit" || failure.check().is_err() {
             return;
         }
@@ -391,7 +406,7 @@ fn apply_command(
                 "pressure" => InputPort::Pressure,
                 _ => return Err(CommandError::Rejected(COMMAND_HELP)),
             };
-            let value = value.parse().map_err(|_| CommandError::Rejected(
+            let value = arpeg_core::parse_ratio(value).map_err(|_| CommandError::Rejected(
                 "controls require an exact rational value; transposition and selection_offset require whole numbers",
             ))?;
             return player.control_command(at_us, port, value);
@@ -505,12 +520,15 @@ mod tests {
             let commands = Inbox::new(CONSOLE_LIMITS, "Console input", Arc::clone(&failure));
             let input = [b" \t\nclear\n", tail].concat();
             read_commands(input.as_slice(), &commands, &failure);
-            assert_eq!(commands.pop().unwrap(), Some(Some("clear".into())));
             assert_eq!(
-                commands.pop().unwrap(),
+                commands.pop().unwrap().map(|(_, v)| v),
+                Some(Some("clear".into()))
+            );
+            assert_eq!(
+                commands.pop().unwrap().map(|(_, v)| v),
                 Some((!tail.is_empty()).then(|| "quit".into()))
             );
-            assert_eq!(commands.pop().unwrap(), None);
+            assert_eq!(commands.pop().unwrap().map(|(_, v)| v), None);
         }
     }
 

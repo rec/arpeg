@@ -1,6 +1,7 @@
 //! Canonical rhythm decisions on a local step clock.
 
 use crate::Beat;
+use crate::time_math::{OVERFLOW, add, deadline, div, mul, wide};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Rhythm {
@@ -109,7 +110,7 @@ impl PatternStep {
 }
 
 impl Rhythm {
-    pub(crate) fn position(&self, at: Beat) -> (i64, Beat) {
+    pub(crate) fn position(&self, at: Beat) -> Result<(i64, Beat), &'static str> {
         match self {
             Self::Grid {
                 step,
@@ -123,18 +124,21 @@ impl Rhythm {
                 ..
             } => grid_position(*step, *swing, at, groove.as_deref()),
             Self::Pattern { steps, .. } => {
-                let cycle: Beat = steps.iter().map(PatternStep::duration).sum();
-                let cycles = (at / cycle).floor().to_integer();
-                let mut onset = cycle * cycles;
-                let mut index = cycles * steps.len() as i64;
+                let cycle = steps
+                    .iter()
+                    .map(PatternStep::duration)
+                    .try_fold(0.into(), add)?;
+                let cycles = whole_cycles(at, cycle)?;
+                let mut onset = mul(cycle, cycles.into())?;
+                let mut index = cycles.checked_mul(steps.len() as i64).ok_or(OVERFLOW)?;
                 for step in steps {
                     if onset >= at {
                         break;
                     }
-                    onset += step.duration();
-                    index += 1;
+                    onset = deadline(onset, step.duration())?;
+                    index = index.checked_add(1).ok_or(OVERFLOW)?;
                 }
-                (index, onset)
+                Ok((index, onset))
             }
         }
     }
@@ -254,11 +258,16 @@ impl Rhythm {
         }
     }
 
-    pub fn decide_step(&self, index: i64, gate: Beat, patterns: &StepPatterns) -> RhythmDecision {
+    pub fn decide_step(
+        &self,
+        index: i64,
+        gate: Beat,
+        patterns: &StepPatterns,
+    ) -> Result<RhythmDecision, &'static str> {
         let base_gate = gate;
-        let gate = gate * patterns.gates[index as usize % patterns.gates.len()];
+        let gate = mul(gate, patterns.gates[index as usize % patterns.gates.len()])?;
         let accent = patterns.accents[index as usize % patterns.accents.len()];
-        match self {
+        Ok(match self {
             Self::Grid {
                 step,
                 swing,
@@ -270,13 +279,14 @@ impl Rhythm {
                 groove,
                 ..
             } => {
-                let duration = grid_duration(*step, *swing, index, groove.as_deref());
+                let duration = grid_duration(*step, *swing, index, groove.as_deref())?;
+                let gate = mul(duration, gate)?;
                 RhythmDecision {
                     accent,
                     duration,
                     repeats: usize::from(self.allows_step(index)),
-                    gate: duration * gate,
-                    final_gate: duration * gate,
+                    gate,
+                    final_gate: gate,
                 }
             }
             Self::Pattern { steps, .. } => {
@@ -288,13 +298,16 @@ impl Rhythm {
                 } else {
                     0
                 };
-                let interval = duration / repeats.max(1) as i64;
-                let attack_gate = interval * gate;
+                let interval = div(
+                    duration,
+                    i64::try_from(repeats.max(1)).map_err(|_| OVERFLOW)?.into(),
+                )?;
+                let attack_gate = mul(interval, gate)?;
                 let mut final_gate = attack_gate;
                 if repeats > 0 {
                     let mut held = interval;
                     for offset in 1..steps.len() {
-                        if !self.within_cycles(index + offset as i64) {
+                        if !self.within_cycles(index.checked_add(offset as i64).ok_or(OVERFLOW)?) {
                             break;
                         }
                         let PatternStep::Tie { duration } =
@@ -302,12 +315,13 @@ impl Rhythm {
                         else {
                             break;
                         };
-                        final_gate = final_gate.max(
-                            held + *duration
-                                * base_gate
-                                * patterns.gates[(index as usize + offset) % patterns.gates.len()],
-                        );
-                        held += *duration;
+                        let tie_gate = mul(
+                            mul(*duration, base_gate)?,
+                            patterns.gates
+                                [(index as usize).wrapping_add(offset) % patterns.gates.len()],
+                        )?;
+                        final_gate = final_gate.max(add(held, tie_gate)?);
+                        held = deadline(held, *duration)?;
                     }
                 }
                 RhythmDecision {
@@ -318,70 +332,108 @@ impl Rhythm {
                     final_gate,
                 }
             }
-        }
+        })
     }
 }
 
 pub(crate) const LIVE_STEP_LIMIT: i64 = 4096;
 
-/// Duration of a swung interval, independent of rhythm mask and loop length.
-pub fn grid_duration(step: Beat, swing: Beat, index: i64, groove: Option<&[Beat]>) -> Beat {
-    if let Some(weights) = groove {
-        let total: Beat = weights.iter().copied().sum();
-        return step * weights.len() as i64 * weights[index as usize % weights.len()] / total;
+fn whole_cycles(at: Beat, period: Beat) -> Result<i64, &'static str> {
+    if *period.numer() <= 0 || *at.numer() < 0 {
+        return Err("invalid rhythm position");
     }
-    step * 2
-        * if index % 2 == 0 {
-            swing
-        } else {
-            Beat::from_integer(1) - swing
-        }
+    i64::try_from((wide(at) / wide(period)).to_integer()).map_err(|_| OVERFLOW)
 }
 
-pub fn grid_onset(step: Beat, swing: Beat, index: i64, groove: Option<&[Beat]>) -> Beat {
-    if let Some(weights) = groove {
-        let length = weights.len() as i64;
-        let cycles = index / length;
-        let position = index as usize % weights.len();
-        let total: Beat = weights.iter().copied().sum();
-        let prefix: Beat = weights[..position].iter().copied().sum();
-        return step * length * (Beat::from_integer(cycles) + prefix / total);
+fn weight_total(weights: &[Beat]) -> Result<Beat, &'static str> {
+    if weights.is_empty() {
+        return Err("empty groove");
     }
-    step * 2
-        * (Beat::from_integer(index.div_euclid(2))
-            + if index.rem_euclid(2) == 0 {
-                Beat::from_integer(0)
-            } else {
-                swing
-            })
+    weights.iter().copied().try_fold(0.into(), add)
+}
+
+/// Duration of a swung interval, independent of rhythm mask and loop length.
+pub fn grid_duration(
+    step: Beat,
+    swing: Beat,
+    index: i64,
+    groove: Option<&[Beat]>,
+) -> Result<Beat, &'static str> {
+    if let Some(weights) = groove {
+        let total = weight_total(weights)?;
+        let share = div(weights[index as usize % weights.len()], total)?;
+        return mul(step, mul(share, (weights.len() as i64).into())?);
+    }
+    let share = if index % 2 == 0 {
+        swing
+    } else {
+        add(1.into(), -swing)?
+    };
+    mul(step, mul(2.into(), share)?)
+}
+
+pub fn grid_onset(
+    step: Beat,
+    swing: Beat,
+    index: i64,
+    groove: Option<&[Beat]>,
+) -> Result<Beat, &'static str> {
+    if let Some(weights) = groove {
+        let total = weight_total(weights)?;
+        let position = index.rem_euclid(weights.len() as i64);
+        let prefix = weights[..position as usize]
+            .iter()
+            .copied()
+            .try_fold(0.into(), add)?;
+        let within = mul(div(prefix, total)?, (weights.len() as i64).into())?;
+        return add(
+            mul(step, index.checked_sub(position).ok_or(OVERFLOW)?.into())?,
+            mul(step, within)?,
+        );
+    }
+    let base = mul(step, (index - index.rem_euclid(2)).into())?;
+    if index % 2 == 0 {
+        Ok(base)
+    } else {
+        add(base, grid_duration(step, swing, 0, None)?)
+    }
 }
 
 /// First opportunity at or after a beat, retaining absolute pair phase.
-pub fn grid_position(step: Beat, swing: Beat, at: Beat, groove: Option<&[Beat]>) -> (i64, Beat) {
+pub fn grid_position(
+    step: Beat,
+    swing: Beat,
+    at: Beat,
+    groove: Option<&[Beat]>,
+) -> Result<(i64, Beat), &'static str> {
+    let count = whole_cycles(at, step)?;
+    let length = groove.map_or(2, |w| w.len() as i64);
+    if length == 0 {
+        return Err("empty groove");
+    }
+    let mut index = count - count % length;
+    let mut onset = mul(step, index.into())?;
+    if onset == at {
+        return Ok((index, onset));
+    }
     if let Some(weights) = groove {
-        let length = weights.len() as i64;
-        let period = step * length;
-        let cycles = (at / period).floor().to_integer();
-        let mut onset = period * cycles;
-        let total: Beat = weights.iter().copied().sum();
-        let scale = period / total;
-        for (position, weight) in weights.iter().enumerate() {
+        let total = weight_total(weights)?;
+        for weight in weights {
+            let duration = mul(step, mul(div(*weight, total)?, length.into())?)?;
+            onset = deadline(onset, duration)?;
+            index = index.checked_add(1).ok_or(OVERFLOW)?;
             if onset >= at {
-                return (cycles * length + position as i64, onset);
+                break;
             }
-            onset += weight * scale;
         }
-        return ((cycles + 1) * length, onset);
-    }
-    let pair = step * 2;
-    let pairs = (at / pair).floor().to_integer();
-    if at == pair * pairs {
-        return (2 * pairs, at);
-    }
-    let middle = grid_onset(step, swing, 2 * pairs + 1, None);
-    if at <= middle {
-        (2 * pairs + 1, middle)
+        Ok((index, onset))
     } else {
-        (2 * pairs + 2, pair * (pairs + 1))
+        let middle = grid_onset(step, swing, index.checked_add(1).ok_or(OVERFLOW)?, None)?;
+        if at <= middle {
+            Ok((index + 1, middle))
+        } else {
+            let next = index.checked_add(2).ok_or(OVERFLOW)?;
+            Ok((next, mul(step, next.into())?))
+        }
     }
 }

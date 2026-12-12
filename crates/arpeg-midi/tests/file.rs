@@ -6,6 +6,20 @@ use midly::{
 
 #[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
 #[cfg_attr(not(target_arch = "wasm32"), test)]
+fn sub_tick_gate_with_a_large_denominator_rounds_up() {
+    let profile = include_str!("../../../conformance/up.toml")
+        .replace("1/4 beat", "1 beat")
+        .replace(
+            "[body]",
+            "[body]\ngate = '18014398509481984/9223372036854775807'",
+        );
+    let bytes = render_file(&profile, &single_note_input(0), None).unwrap();
+    let output = Smf::parse(&bytes).unwrap();
+    assert_eq!(output.tracks[0][1].delta.as_int(), 1);
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
 fn file_render_rejects_zero_division_and_an_unreasonable_silent_horizon() {
     let profile = include_str!("../../../conformance/up.toml");
     for (division, end, error) in [
@@ -309,10 +323,10 @@ fn custom_pattern_profile_is_live_only_and_validates_steps() {
     let Profile::Classic(parsed) = parse_profile(profile, None).unwrap() else {
         panic!("expected classic profile");
     };
-    let decision =
-        parsed
-            .rhythm
-            .decide_step(0, parsed.gate, &arpeg_core::rhythm::StepPatterns::default());
+    let decision = parsed
+        .rhythm
+        .decide_step(0, parsed.gate, &arpeg_core::rhythm::StepPatterns::default())
+        .unwrap();
     assert_eq!(decision.duration, arpeg_core::Beat::new(1, 4));
     assert_eq!(decision.final_gate, arpeg_core::Beat::new(9, 20));
     assert_eq!(

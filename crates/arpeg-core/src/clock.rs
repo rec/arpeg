@@ -1,6 +1,8 @@
 //! Exact host transport with 24-pulse MIDI clock acquisition.
 
 use crate::Beat;
+use crate::time_math::{OVERFLOW, add, narrow, wide};
+use num_rational::Ratio;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ClockMode {
@@ -60,25 +62,31 @@ impl TransportClock {
         }
     }
 
-    pub fn advance(&mut self, at_us: i64) -> Beat {
+    pub fn advance(&mut self, at_us: i64) -> Result<Beat, &'static str> {
         if self.active() {
-            let elapsed = (at_us - self.anchor_us.expect("active clock")).max(0);
+            let elapsed = at_us
+                .checked_sub(self.anchor_us.expect("active clock"))
+                .ok_or(OVERFLOW)?
+                .max(0);
             if self.mode == ClockMode::Internal {
-                self.beat = self.anchor_beat + Beat::new(elapsed * i64::from(self.bpm), 60_000_000);
+                let delta = Ratio::new(i128::from(elapsed) * i128::from(self.bpm), 60_000_000);
+                self.beat = add(self.anchor_beat, narrow(delta)?)?;
             } else {
                 if let Some(interval) = self.interval_us {
-                    self.beat = self.beat.max(
-                        self.anchor_beat
-                            + Beat::new(elapsed, interval).min(Beat::from_integer(1)) / 24,
-                    );
+                    let fraction = Beat::new(elapsed, interval).min(1.into());
+                    self.beat = self
+                        .beat
+                        .max(add(self.anchor_beat, narrow(wide(fraction) / 24)?)?);
                 }
-                if at_us - self.last_pulse_us.expect("acquired clock") >= self.timeout_us {
+                if at_us.saturating_sub(self.last_pulse_us.expect("acquired clock"))
+                    >= self.timeout_us
+                {
                     self.running = false;
                     self.waiting = true;
                 }
             }
         }
-        self.beat
+        Ok(self.beat)
     }
 
     pub fn accept(&mut self, at_us: i64, data: &[u8]) -> Result<bool, &'static str> {
@@ -89,7 +97,7 @@ impl TransportClock {
         if status == 0xf2 && !matches!(data, [_, 0..=127, 0..=127]) {
             return Err("invalid MIDI song position");
         }
-        self.advance(at_us);
+        self.advance(at_us)?;
         if self.observations.len() < 1_000_000 {
             self.observations.push(ClockObservation {
                 at_us,
@@ -137,9 +145,9 @@ impl TransportClock {
                 } else {
                     let last = self.last_pulse_us.expect("acquired clock");
                     if at_us > last {
-                        self.interval_us = Some(at_us - last);
+                        self.interval_us = Some(at_us.checked_sub(last).ok_or(OVERFLOW)?);
                     }
-                    self.anchor_beat += Beat::new(1, 24);
+                    self.anchor_beat = add(self.anchor_beat, Beat::new(1, 24))?;
                     self.beat = self.beat.max(self.anchor_beat);
                 }
                 self.last_pulse_us = Some(at_us);
@@ -154,16 +162,17 @@ impl TransportClock {
         if bpm == 0 || bpm > 1000 || self.mode != ClockMode::Internal {
             return Err("tempo requires internal clock and BPM between 1 and 1000");
         }
-        self.advance(at_us);
+        self.advance(at_us)?;
         self.anchor_us = Some(at_us);
         self.anchor_beat = self.beat;
         self.bpm = bpm;
         Ok(())
     }
 
-    pub fn halt(&mut self, at_us: i64) {
-        self.advance(at_us);
+    pub fn halt(&mut self, at_us: i64) -> Result<(), &'static str> {
+        self.advance(at_us)?;
         self.running = false;
         self.waiting = true;
+        Ok(())
     }
 }
