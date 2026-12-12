@@ -1,3 +1,7 @@
 [workspace]
 members = ["crates/arpeg-core", "crates/arpeg-midi", "crates/arpeg-wasm", "crates/arpeg-envelfo"]
 resolver = "3"
+
+# Keep source locations without embedding full type information in every test binary.
+[profile.test]
+debug = "line-tables-only"
