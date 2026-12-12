@@ -31,6 +31,7 @@ def test_native_bundle_keeps_executable_profiles_and_matching_checksum(
                 bundle.read(f"{prefix}/profiles/{name}.toml").decode()
             )
             assert profile.name == name
-    assert archive.with_suffix(".zip.sha256").read_text() == (
-        f"{sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n"
+    assert (
+        archive.with_suffix(".zip.sha256").read_bytes()
+        == (f"{sha256(archive.read_bytes()).hexdigest()}  {archive.name}\n").encode()
     )

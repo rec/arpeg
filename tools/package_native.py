@@ -29,7 +29,9 @@ class PackageNative(BaseModel, frozen=True):
                 )
         with archive.open("rb") as source:
             checksum = file_digest(source, "sha256").hexdigest()
-        archive.with_suffix(".zip.sha256").write_text(f"{checksum}  {archive.name}\n")
+        archive.with_suffix(".zip.sha256").write_text(
+            f"{checksum}  {archive.name}\n", newline="\n"
+        )
         print(archive)
 
 
