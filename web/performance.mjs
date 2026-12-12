@@ -1,6 +1,6 @@
 import { audioDelay, audioTime } from './music.mjs';
 
-export class Performance {
+export class Playback {
     visualNotes = [];
     sounding = new Map();
 
@@ -10,7 +10,12 @@ export class Performance {
         this.context = context;
         this.synth = synth;
         this.settings = settings;
-        this.dispatch('stop');
+        try {
+            this.dispatch('stop');
+        } catch (error) {
+            this.player.free();
+            throw error;
+        }
     }
 
     dispatch(method, ...args) {
@@ -61,7 +66,6 @@ export class Performance {
     }
 
     dispose() {
-        this.stop();
-        this.player.free();
+        try { this.stop(); } finally { this.player.free(); }
     }
 }

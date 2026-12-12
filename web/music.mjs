@@ -45,24 +45,27 @@ export function audioTime(noteBeat, currentBeat, bpm, now) {
 }
 
 export class HeldKeys {
-    owners = new Map();
+    #owners = new Map();
+    attacks = new Map();
 
-    press(owner, key) {
-        if (this.owners.has(owner)) return false;
-        const alreadyHeld = [...this.owners.values()].includes(key);
-        this.owners.set(owner, key);
-        return !alreadyHeld;
+    press(owner, key, velocity) {
+        if (this.#owners.has(owner)) return false;
+        this.#owners.set(owner, key);
+        if (this.attacks.has(key)) return false;
+        this.attacks.set(key, velocity);
+        return true;
     }
 
     release(owner) {
-        const key = this.owners.get(owner);
-        this.owners.delete(owner);
-        return key !== undefined && ![...this.owners.values()].includes(key) ? key : null;
+        const key = this.#owners.get(owner);
+        if (!this.#owners.delete(owner) || [...this.#owners.values()].includes(key)) return null;
+        this.attacks.delete(key);
+        return key;
     }
 
     releaseTyping() {
         const released = [];
-        for (const owner of this.owners.keys()) {
+        for (const owner of this.#owners.keys()) {
             if (!typingKeys.has(owner)) continue;
             const key = this.release(owner);
             if (key !== null) released.push(key);
@@ -70,7 +73,12 @@ export class HeldKeys {
         return released;
     }
 
+    clear() {
+        this.#owners.clear();
+        this.attacks.clear();
+    }
+
     get notes() {
-        return [...new Set(this.owners.values())].sort((a, b) => a - b);
+        return [...this.attacks.keys()].sort((a, b) => a - b);
     }
 }

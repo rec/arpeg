@@ -1,6 +1,6 @@
 import init, { MidiPlayer } from './wasm/arpeg_wasm.js';
 import { HeldKeys, noteName, orders, profileFor, typingKeys } from './music.mjs';
-import { Performance } from './performance.mjs';
+import { Playback } from './performance.mjs';
 import { Synth } from './synth.mjs';
 
 const elements = Object.fromEntries([...document.querySelectorAll('[id]')].map(e => [e.id, e]));
@@ -8,7 +8,7 @@ const held = new HeldKeys();
 const keys = new Map();
 let context;
 let synth;
-let performance;
+let playback;
 let timer;
 let animation;
 let starting = false;
@@ -32,7 +32,7 @@ function settings() {
 }
 
 function render() {
-    const sounding = performance?.visibleNotes() ?? [];
+    const sounding = playback?.visibleNotes() ?? [];
     for (const [key, button] of keys) {
         button.classList.toggle('held', held.notes.includes(key));
         button.classList.toggle('sounding', sounding.includes(key));
@@ -57,9 +57,9 @@ function stop() {
     clearInterval(timer);
     cancelAnimationFrame(animation);
     timer = undefined;
-    performance?.stop();
-    for (const key of held.notes) performance?.dispatch('accept', new Uint8Array([128, key, 0]), 'notes');
-    held.owners.clear();
+    playback?.stop();
+    for (const key of held.notes) playback?.dispatch('accept', new Uint8Array([128, key, 0]), 'notes');
+    held.clear();
     showTransport(false);
     render();
 }
@@ -70,9 +70,9 @@ function report(error) {
     timer = undefined;
     synth?.silence();
     // A failed WASM operation can leave the transport running. Rebuild before reuse.
-    performance?.player.free();
-    performance = undefined;
-    held.owners.clear();
+    playback?.player.free();
+    playback = undefined;
+    held.clear();
     showTransport(false);
     render();
     elements.error.hidden = false;
@@ -84,9 +84,9 @@ function perform(action) {
 }
 
 function run() {
-    performance.dispatch('accept', new Uint8Array([251]), 'clock');
-    performance.dispatch('advance');
-    timer = setInterval(() => perform(() => performance.dispatch('advance')), 5);
+    playback.dispatch('accept', new Uint8Array([251]), 'clock');
+    playback.dispatch('advance');
+    timer = setInterval(() => perform(() => playback.dispatch('advance')), 5);
     showTransport(true);
     updateVisuals();
 }
@@ -97,38 +97,41 @@ function rebuild() {
     clearInterval(timer);
     cancelAnimationFrame(animation);
     timer = undefined;
-    performance?.dispose();
-    performance = new Performance(MidiPlayer, profileFor(config()), Number(elements.tempo.value), context, synth, settings);
+    const previous = playback;
+    playback = undefined;
+    previous?.dispose();
+    playback = new Playback(MidiPlayer, profileFor(config()), Number(elements.tempo.value), context, synth, settings);
     sendBend();
-    for (const key of held.notes) {
-        performance.dispatch('accept', new Uint8Array([144, key, Number(elements.velocity.value)]), 'notes');
+    for (const [key, velocity] of held.attacks) {
+        playback.dispatch('accept', new Uint8Array([144, key, velocity]), 'notes');
     }
     if (running) run();
     render();
 }
 
 function press(owner, key) {
-    if (!performance || starting) return;
-    if (held.press(owner, key)) {
-        performance.dispatch('accept', new Uint8Array([144, key, Number(elements.velocity.value)]), 'notes');
-        performance.dispatch('advance');
+    if (!playback || starting) return;
+    const velocity = Number(elements.velocity.value);
+    if (held.press(owner, key, velocity)) {
+        playback.dispatch('accept', new Uint8Array([144, key, velocity]), 'notes');
+        playback.dispatch('advance');
     }
     render();
 }
 
 function release(owner) {
     const key = held.release(owner);
-    if (key !== null && performance) {
-        performance.dispatch('accept', new Uint8Array([128, key, 0]), 'notes');
+    if (key !== null && playback) {
+        playback.dispatch('accept', new Uint8Array([128, key, 0]), 'notes');
     }
     render();
 }
 
 function sendBend() {
-    if (!performance) return;
+    if (!playback) return;
     const value = Number(elements.bend.value) / 100;
     const midi = Math.round(8192 + value * (value < 0 ? 8192 : 8191));
-    performance.dispatch('accept', new Uint8Array([224, midi & 127, midi >> 7]), 'notes');
+    playback.dispatch('accept', new Uint8Array([224, midi & 127, midi >> 7]), 'notes');
 }
 
 for (const [value, name] of Object.entries(orders)) elements.order.add(new Option(name, value));
@@ -189,7 +192,7 @@ document.addEventListener('keyup', event => {
 });
 window.addEventListener('blur', () => perform(() => {
     for (const key of held.releaseTyping()) {
-        performance?.dispatch('accept', new Uint8Array([128, key, 0]), 'notes');
+        playback?.dispatch('accept', new Uint8Array([128, key, 0]), 'notes');
     }
     render();
 }));
@@ -208,7 +211,7 @@ elements.play.addEventListener('click', async () => {
         }
         synth ??= new Synth(context);
         synth.master.gain.value = Number(elements.volume.value) / 100;
-        if (!performance) rebuild();
+        if (!playback) rebuild();
         elements.error.hidden = true;
         for (const button of keys.values()) button.disabled = false;
         run();
@@ -217,20 +220,20 @@ elements.play.addEventListener('click', async () => {
 });
 
 elements.clear.addEventListener('click', () => perform(() => {
-    for (const key of held.notes) performance?.dispatch('accept', new Uint8Array([128, key, 0]), 'notes');
-    held.owners.clear();
-    if (elements.latch.checked) performance?.dispatch('clear');
+    for (const key of held.notes) playback?.dispatch('accept', new Uint8Array([128, key, 0]), 'notes');
+    held.clear();
+    if (elements.latch.checked) playback?.dispatch('clear');
     synth?.silence();
-    if (performance) {
-        performance.visualNotes = [];
-        performance.sounding.clear();
+    if (playback) {
+        playback.visualNotes = [];
+        playback.sounding.clear();
     }
     render();
 }));
 for (const name of ['order', 'latch', 'step']) elements[name].addEventListener('change', () => perform(rebuild));
 elements.tempo.addEventListener('change', () => perform(() => {
     if (!elements.tempo.checkValidity()) { elements.tempo.reportValidity(); return; }
-    performance?.tempo(Number(elements.tempo.value));
+    playback?.tempo(Number(elements.tempo.value));
 }));
 
 for (const name of ['gate', 'transpose', 'velocity', 'bend', 'volume', 'attack', 'decay', 'sustain', 'release']) {
@@ -239,8 +242,8 @@ for (const name of ['gate', 'transpose', 'velocity', 'bend', 'volume', 'attack',
         const unit = ['gate', 'volume', 'sustain'].includes(name) ? '%' : ['attack', 'decay', 'release'].includes(name) ? ' ms' : '';
         elements[`${name}-value`].textContent = `${value}${unit}`;
         if (name === 'volume' && synth) synth.master.gain.setTargetAtTime(Number(value) / 100, context.currentTime, 0.01);
-        if (name === 'gate') performance?.dispatch('control', 'gate', `${value}/100`);
-        if (name === 'transpose') performance?.dispatch('control', 'transposition', value);
+        if (name === 'gate') playback?.dispatch('control', 'gate', `${value}/100`);
+        if (name === 'transpose') playback?.dispatch('control', 'transposition', value);
         if (name === 'bend') sendBend();
     }));
 }

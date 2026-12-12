@@ -11,21 +11,25 @@ function append(tokens) {
     if (tokens.length) elements.output.append(tokens.join(''));
 }
 
-function stop() {
+function stop(failed = false) {
     clearInterval(timer);
     timer = undefined;
-    if (keyboard) {
-        try { append(keyboard.stop(now())); } finally { keyboard.player.free(); keyboard = undefined; }
-    }
+    const current = keyboard;
+    keyboard = undefined;
     elements.start.textContent = 'Start';
     elements.order.disabled = false;
     elements.swing.disabled = false;
     elements.latch.disabled = false;
     elements.status.textContent = 'Stopped';
+    if (current) {
+        try {
+            if (!failed) append(current.stop(now()));
+        } finally { current.player.free(); }
+    }
 }
 
 function perform(action) {
-    try { action(); } catch (error) { stop(); elements.status.textContent = String(error); }
+    try { action(); } catch (error) { stop(true); elements.status.textContent = String(error); }
 }
 
 elements.start.addEventListener('pointerdown', event => { if (keyboard) event.preventDefault(); });
