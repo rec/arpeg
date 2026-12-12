@@ -3,7 +3,7 @@
 use std::collections::VecDeque;
 
 use crate::{
-    Selection,
+    Beat, Selection,
     bank::{CaptureBank, CaptureMode},
     capture::{MidiEvent, Profile},
     chance::Chance,
@@ -15,18 +15,18 @@ pub struct HistoryArpeggiator {
     pub bank: CaptureBank,
     capture_profile: Profile,
     next_capture_id: u64,
-    step: Tick,
-    pub swing: Tick,
-    pub groove: Option<Vec<Tick>>,
+    step: Beat,
+    pub swing: Beat,
+    pub groove: Option<Vec<Beat>>,
     pub patterns: crate::rhythm::StepPatterns,
     pub ports: PerformancePorts,
     pub chance: Chance,
     step_index: i64,
     decision_count: u64,
-    next_step: Tick,
+    next_step: Beat,
     queue: VecDeque<RealizedEvent>,
     sounding: Option<(String, u8)>,
-    pub processed_to: Tick,
+    pub processed_to: Beat,
     pub capture_to: i64,
     pub inclusive: bool,
     input_events: usize,
@@ -38,12 +38,12 @@ impl HistoryArpeggiator {
         mode: CaptureMode,
         selection: Selection,
         retrigger_on_edit: bool,
-        step: Tick,
-        gate: Tick,
+        step: Beat,
+        gate: Beat,
         profile: Profile,
         current_expression: bool,
     ) -> Result<Self, &'static str> {
-        if step <= Tick::from_integer(0) || gate < Tick::from_integer(0) {
+        if step <= Beat::from_integer(0) || gate < Beat::from_integer(0) {
             return Err("capture playback requires positive step and nonnegative gate");
         }
         Ok(Self {
@@ -51,17 +51,17 @@ impl HistoryArpeggiator {
             capture_profile: profile,
             next_capture_id: 0,
             step,
-            swing: Tick::new(1, 2),
+            swing: Beat::new(1, 2),
             groove: None,
             patterns: crate::rhythm::StepPatterns::default(),
-            ports: PerformancePorts::new(gate, Tick::from_integer(1)),
+            ports: PerformancePorts::new(gate, Beat::from_integer(1)),
             chance: Chance::default(),
             step_index: 0,
             decision_count: 0,
-            next_step: Tick::from_integer(0),
+            next_step: Beat::from_integer(0),
             queue: VecDeque::new(),
             sounding: None,
-            processed_to: Tick::from_integer(0),
+            processed_to: Beat::from_integer(0),
             capture_to: 0,
             inclusive: false,
             input_events: 0,
@@ -76,10 +76,7 @@ impl HistoryArpeggiator {
         if self.bank.mode == CaptureMode::Phrase && self.input_events >= 1_000_000 {
             return Err("live capture reached its event limit");
         }
-        let at = Tick::from_integer(event.tick);
-        if at < Tick::from_integer(self.capture_to)
-            || at == Tick::from_integer(self.capture_to) && self.inclusive
-        {
+        if event.tick < self.capture_to || event.tick == self.capture_to && self.inclusive {
             return Err("MIDI input arrived after its live output time");
         }
         self.bank.accept(event)?;
@@ -92,7 +89,7 @@ impl HistoryArpeggiator {
     /// Process before `beat`, using the corresponding capture time in microseconds.
     pub fn before(
         &mut self,
-        beat: Tick,
+        beat: Beat,
         capture_tick: i64,
     ) -> Result<Vec<RealizedEvent>, &'static str> {
         self.process(beat, capture_tick, false)
@@ -101,7 +98,7 @@ impl HistoryArpeggiator {
     /// Process through `beat`, using the corresponding capture time in microseconds.
     pub fn advance(
         &mut self,
-        beat: Tick,
+        beat: Beat,
         capture_tick: i64,
     ) -> Result<Vec<RealizedEvent>, &'static str> {
         self.process(beat, capture_tick, true)
@@ -109,10 +106,10 @@ impl HistoryArpeggiator {
 
     pub fn control(
         &mut self,
-        at: Tick,
+        at: Beat,
         tick: i64,
         port: InputPort,
-        value: Tick,
+        value: Beat,
     ) -> Result<Vec<RealizedEvent>, &'static str> {
         PerformancePorts::check_control(port, value, self.chance.seed)?;
         if at < self.processed_to {
@@ -127,7 +124,7 @@ impl HistoryArpeggiator {
         Ok(output)
     }
 
-    pub fn clear(&mut self, at: Tick, tick: i64) -> Result<Vec<RealizedEvent>, &'static str> {
+    pub fn clear(&mut self, at: Beat, tick: i64) -> Result<Vec<RealizedEvent>, &'static str> {
         let mut events = if at == self.processed_to && self.inclusive {
             Vec::new()
         } else {
@@ -162,7 +159,7 @@ impl HistoryArpeggiator {
     pub fn capture(
         &mut self,
         command: &str,
-        at: Tick,
+        at: Beat,
         tick: i64,
     ) -> Result<Vec<RealizedEvent>, &'static str> {
         self.check_control(command)?;
@@ -199,7 +196,7 @@ impl HistoryArpeggiator {
     }
 
     /// Cancel output at playback beat `at`, preserving the capture bank.
-    pub fn pause(&mut self, at: Tick, capture_tick: i64) -> Vec<RealizedEvent> {
+    pub fn pause(&mut self, at: Beat, capture_tick: i64) -> Vec<RealizedEvent> {
         self.queue.clear();
         let output = self
             .sounding
@@ -225,7 +222,7 @@ impl HistoryArpeggiator {
         output
     }
 
-    pub fn relocate(&mut self, at: Tick, tick: i64) -> Vec<RealizedEvent> {
+    pub fn relocate(&mut self, at: Beat, tick: i64) -> Vec<RealizedEvent> {
         let output = self.pause(at, tick);
         (self.step_index, self.next_step) =
             crate::rhythm::grid_position(self.step, self.swing, at, self.groove.as_deref());
@@ -238,7 +235,7 @@ impl HistoryArpeggiator {
 
     fn process(
         &mut self,
-        through: Tick,
+        through: Beat,
         capture_tick: i64,
         inclusive: bool,
     ) -> Result<Vec<RealizedEvent>, &'static str> {
@@ -317,7 +314,7 @@ impl HistoryArpeggiator {
 
     fn play_step(
         &mut self,
-        at: Tick,
+        at: Beat,
         source_tick: i64,
         output: &mut Vec<RealizedEvent>,
     ) -> Result<(), &'static str> {
@@ -340,7 +337,7 @@ impl HistoryArpeggiator {
             return Ok(());
         }
         let accent = self.patterns.accents[self.step_index as usize % self.patterns.accents.len()];
-        if accent == Tick::from_integer(0) {
+        if accent == Beat::from_integer(0) {
             self.ports.outcome(false);
             return Ok(());
         }

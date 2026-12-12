@@ -4,6 +4,8 @@ use num_rational::Ratio;
 
 use crate::capture::{CapturedPhrase, MidiEvent, SourceNote};
 
+/// A placement uses source ticks for original timing and destination units
+/// (beats in the live history player) for fitted timing.
 pub type Tick = Ratio<i64>;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -80,16 +82,16 @@ pub fn render(
             .iter()
             .find(|note| note.note_id == placement.note_id)
             .ok_or("placement references an unknown source note")?;
-        let source_gate = Tick::from_integer(note.gate_end_tick - note.onset_tick);
-        let output_gate = placement.gate.unwrap_or(source_gate);
+        let source_gate_ticks = Tick::from_integer(note.gate_end_tick - note.onset_tick);
+        let output_gate = placement.gate.unwrap_or(source_gate_ticks);
         if output_gate < Tick::from_integer(0) {
             return Err("output gate must be nonnegative");
         }
-        if timing == Timing::Original && output_gate != source_gate {
+        if timing == Timing::Original && output_gate != source_gate_ticks {
             return Err("original timing requires the source gate");
         }
-        let scale = if timing == Timing::Fit && source_gate > Tick::from_integer(0) {
-            output_gate / source_gate
+        let units_per_tick = if timing == Timing::Fit && source_gate_ticks > Tick::from_integer(0) {
+            output_gate / source_gate_ticks
         } else {
             Tick::from_integer(1)
         };
@@ -108,7 +110,8 @@ pub fn render(
                 .get(index)
                 .ok_or("missing expression event")?
                 .tick;
-            let at = placement.onset + Tick::from_integer(source_tick - note.onset_tick) * scale;
+            let at = placement.onset
+                + Tick::from_integer(source_tick - note.onset_tick) * units_per_tick;
             if at < end {
                 controls.push((index, at));
             }

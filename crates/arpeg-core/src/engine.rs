@@ -602,7 +602,7 @@ impl<P: Processor> Arpeggiator<P> {
             return Err("step exceeds the 4096 pending-attack limit");
         }
         let selection = &self.selection;
-        let mut ordered = active.clone();
+        let mut ordered = active;
         ordered.sort_unstable_by_key(|note| self.selection_key(note, selection));
         if let Some(spacing) = self.ports.strum_spacing() {
             if !matches!(
@@ -653,6 +653,32 @@ impl<P: Processor> Arpeggiator<P> {
             self.pending.make_contiguous().sort_by_key(|a| a.at);
             return Ok(hit);
         }
+        let Some((selected, pitch_interval)) = self.select_note(ordered) else {
+            return Ok(false);
+        };
+        let Some(value) = self
+            .ports
+            .realize(&selected, decision.accent, pitch_interval)?
+        else {
+            return Ok(false);
+        };
+        let interval = decision.duration / decision.repeats as i64;
+        self.pending.extend((0..decision.repeats).map(|i| Attack {
+            at: at + interval * i as i64,
+            note: selected,
+            value,
+            accent: decision.accent,
+            gate: if i == decision.repeats - 1 {
+                decision.final_gate
+            } else {
+                decision.gate
+            },
+        }));
+        Ok(true)
+    }
+
+    fn select_note(&mut self, mut ordered: Vec<Item<P::Value>>) -> Option<(Item<P::Value>, i64)> {
+        let selection = &self.selection;
         let mut pitch_interval = 0;
         let selected = if let Selection::IndexPattern {
             indices,
@@ -666,7 +692,7 @@ impl<P: Processor> Arpeggiator<P> {
             }
             self.pattern_position = (self.pattern_position + 1) % indices.len();
             if *rest_outside && index >= ordered.len() as u64 {
-                return Ok(false);
+                return None;
             }
             ordered[(index % ordered.len() as u64) as usize]
         } else if let Selection::Choice {
@@ -704,29 +730,25 @@ impl<P: Processor> Arpeggiator<P> {
             let previous = ordered
                 .iter()
                 .position(|n| self.previous_key.is_some_and(|(_, _, _, _, id)| id == n.id));
-            let Some(rank) = self.chance.transition_rank(
+            let rank = self.chance.transition_rank(
                 transition,
                 ordered.len(),
                 previous,
                 self.bank_revision,
                 &mut self.choice_count,
-            ) else {
-                return Ok(false);
-            };
+            )?;
             ordered[rank]
         } else if let Selection::IntervalEnvelope(envelope) = selection {
             let previous = ordered
                 .iter()
                 .position(|n| self.previous_key.is_some_and(|(_, _, _, _, id)| id == n.id));
-            let Some(rank) = self.chance.interval_rank(
+            let rank = self.chance.interval_rank(
                 envelope,
                 ordered.len(),
                 previous,
                 self.bank_revision,
                 self.step_index,
-            ) else {
-                return Ok(false);
-            };
+            )?;
             ordered[rank]
         } else if let Selection::Shuffle {
             once,
@@ -907,35 +929,15 @@ impl<P: Processor> Arpeggiator<P> {
         };
         self.previous_key = Some(self.selection_key(&selected, selection));
         let selected = if self.ports.timing().selection_offset != 0 {
-            let mut ranked = ordered.clone();
+            let mut ranked = ordered;
             ranked.sort_unstable_by_key(|n| self.selection_key(n, &Selection::Ascending));
             let rank = ranked.iter().position(|n| n.id == selected.id).unwrap();
-            let Some(rank) = self.ports.timing().offset_rank(rank, ranked.len()) else {
-                return Ok(false);
-            };
+            let rank = self.ports.timing().offset_rank(rank, ranked.len())?;
             ranked[rank]
         } else {
             selected
         };
-        let Some(value) = self
-            .ports
-            .realize(&selected, decision.accent, pitch_interval)?
-        else {
-            return Ok(false);
-        };
-        let interval = decision.duration / decision.repeats as i64;
-        self.pending.extend((0..decision.repeats).map(|i| Attack {
-            at: at + interval * i as i64,
-            note: selected,
-            value,
-            accent: decision.accent,
-            gate: if i == decision.repeats - 1 {
-                decision.final_gate
-            } else {
-                decision.gate
-            },
-        }));
-        Ok(true)
+        Some((selected, pitch_interval))
     }
 
     fn attack(&mut self, attack: Attack<P::Value>, output: &mut Vec<P::Event>) {

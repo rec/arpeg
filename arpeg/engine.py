@@ -554,6 +554,39 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
             self.pending = [*reversed(attacks), *self.pending]
             self.pending.sort(key=lambda a: a.at, reverse=True)
             return bool(attacks)
+        if (selected := self._select_note(ordered)) is None:
+            return False
+        note, pitch_interval = selected
+        if self.ports.selection_offset.ranks:
+            ranked = sorted(
+                active,
+                key=lambda n: self._entry_key(n, Fraction(n.rank), False),
+            )
+            if (
+                rank := self.ports.offset_rank(ranked.index(note), len(ranked))
+            ) is None:
+                return False
+            note = ranked[rank]
+        if (value := self._realize(note, decision.accent, pitch_interval)) is None:
+            return False
+        interval = decision.duration / decision.repeats
+        self.pending.extend(
+            _Attack[Payload](
+                at=at + i * interval,
+                note=note,
+                value=value,
+                accent=decision.accent,
+                gate=decision.final_gate
+                if i == decision.repeats - 1
+                else decision.gate,
+            )
+            for i in reversed(range(decision.repeats))
+        )
+        return True
+
+    def _select_note(
+        self, ordered: list[Item[Payload]]
+    ) -> tuple[Item[Payload], int] | None:
         pitch_interval = 0
         if isinstance(selection := self.selection, IndexPattern):
             index = selection.indices[self.pattern_position]
@@ -561,7 +594,7 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
                 pitch_interval = selection.intervals[self.pattern_position]
             self.pattern_position = (self.pattern_position + 1) % len(selection.indices)
             if selection.boundary == "rest" and index >= len(ordered):
-                return False
+                return None
             note = ordered[index % len(ordered)]
         elif isinstance(selection, Choice):
             candidates = [
@@ -610,7 +643,7 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
                     self.step_index,
                 )
             if rank is None:
-                return False
+                return None
             note = ordered[rank]
         elif isinstance(selection, Shuffle):
             note = self._shuffle_note(ordered, selection)
@@ -727,32 +760,7 @@ class Arpeggiator(BaseModel, Generic[Payload, Event]):
                 ordered[0],
             )
         self.previous_note = note
-        if self.ports.selection_offset.ranks:
-            ranked = sorted(
-                active,
-                key=lambda n: self._entry_key(n, Fraction(n.rank), False),
-            )
-            if (
-                rank := self.ports.offset_rank(ranked.index(note), len(ranked))
-            ) is None:
-                return False
-            note = ranked[rank]
-        if (value := self._realize(note, decision.accent, pitch_interval)) is None:
-            return False
-        interval = decision.duration / decision.repeats
-        self.pending.extend(
-            _Attack[Payload](
-                at=at + i * interval,
-                note=note,
-                value=value,
-                accent=decision.accent,
-                gate=decision.final_gate
-                if i == decision.repeats - 1
-                else decision.gate,
-            )
-            for i in reversed(range(decision.repeats))
-        )
-        return True
+        return note, pitch_interval
 
     def _weighted_note(
         self, candidates: list[tuple[Item[Payload], int]], lane: str
