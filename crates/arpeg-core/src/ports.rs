@@ -35,8 +35,11 @@ pub struct ScaleTransform {
 
 impl ScaleTransform {
     pub fn map_pitch(&self, key: i128) -> Option<i128> {
+        if self.period <= 0 || self.intervals.is_empty() {
+            return None;
+        }
         let period = i128::from(self.period);
-        let relative = key - i128::from(self.offset);
+        let relative = key.checked_sub(i128::from(self.offset))?;
         let octave = relative.div_euclid(period);
         let chroma = relative.rem_euclid(period);
         let size = self.intervals.len() as i128;
@@ -61,12 +64,15 @@ impl ScaleTransform {
                 rank += 1;
             }
         }
-        let degree = octave * size + rank + i128::from(self.degrees);
-        Some(
-            i128::from(self.offset)
-                + degree.div_euclid(size) * period
-                + i128::from(self.intervals[degree.rem_euclid(size) as usize]),
-        )
+        let degree = octave
+            .checked_mul(size)?
+            .checked_add(rank)?
+            .checked_add(i128::from(self.degrees))?;
+        degree
+            .div_euclid(size)
+            .checked_mul(period)?
+            .checked_add(i128::from(self.offset))?
+            .checked_add(i128::from(self.intervals[degree.rem_euclid(size) as usize]))
     }
 }
 

@@ -34,6 +34,26 @@ def test_reordered_wind_notes_restore_entry_state_and_local_attack() -> None:
     assert all(e.source_event != 6 or e.source_note == "e" for e in events)
 
 
+def test_clipped_and_zero_gate_notes_each_release_after_attack() -> None:
+    renderer = MidiGestureRenderer(
+        phrase=_wind(), channels=[0], timing="fit", overlap="handoff"
+    )
+    events = renderer.render(
+        [
+            MidiPlacement(note_id="c", onset=Fraction(0)),
+            MidiPlacement(note_id="c", onset=Fraction(0), gate=Fraction(0)),
+        ]
+    )
+    assert [e.data for e in events] == [
+        [176, 2, 0],
+        [144, 60, 100],
+        [128, 60, 0],
+        [176, 2, 0],
+        [144, 60, 100],
+        [128, 60, 20],
+    ]
+
+
 def test_overlap_requires_an_independent_output_channel() -> None:
     placements = [
         MidiPlacement(note_id="c", onset=Fraction(0)),

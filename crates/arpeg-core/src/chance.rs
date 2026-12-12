@@ -1,5 +1,7 @@
 //! Reproducible, independently named random choices without shared RNG state.
 
+use std::num::NonZeroU64;
+
 use crate::{Beat, IntervalEnvelope, Transition};
 
 #[derive(Clone, Debug)]
@@ -55,7 +57,7 @@ impl Chance {
             "transition",
             revision,
             *decision,
-            weights.iter().sum(),
+            NonZeroU64::new(weights.iter().sum())?,
         );
         *decision += 1;
         for (i, weight) in weights.into_iter().enumerate() {
@@ -94,7 +96,7 @@ impl Chance {
                 "interval_envelope",
                 revision,
                 step as u64,
-                (high - low + 1) as u64,
+                NonZeroU64::new((high - low + 1) as u64)?,
             ));
         Some((previous as i128 + movement).rem_euclid(size as i128) as usize)
     }
@@ -125,7 +127,7 @@ impl Chance {
             "probability",
             revision,
             decision,
-            *probability.denom() as u64,
+            NonZeroU64::new(*probability.denom() as u64).expect("positive denominator"),
         ) < *probability.numer() as u64
     }
 }
@@ -136,8 +138,9 @@ pub fn draw_below(
     lane: &str,
     revision: u64,
     decision: u64,
-    bound: u64,
+    bound: NonZeroU64,
 ) -> u64 {
+    let bound = bound.get();
     let bits = 64 - (bound - 1).leading_zeros();
     if bits == 0 {
         return 0;

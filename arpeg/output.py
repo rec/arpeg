@@ -75,7 +75,8 @@ class MidiDelivery(BaseModel):
                 and message.velocity == 0
             ):
                 continue
-            assert (channel := message.channel) is not None
+            channel = message.channel
+            assert channel is not None
             note = (channel - 1) * 128 + message.note
             if note in self.owned and note not in failures:
                 release(note, message)
@@ -92,7 +93,8 @@ class MidiDelivery(BaseModel):
     def _record(self, message: Message) -> None:
         if not isinstance(message, (NoteOn, NoteOff)):
             return
-        assert (channel := message.channel) is not None
+        channel = message.channel
+        assert channel is not None
         note = (channel - 1) * 128 + message.note
         if isinstance(message, NoteOn) and message.velocity > 0:
             self.owned[note] = self.owned.get(note, 0) + 1

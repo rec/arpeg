@@ -40,6 +40,54 @@ def test_capture_retains_wind_gestures_and_between_note_events(name: str) -> Non
         ]
 
 
+def test_empty_cell_finish_can_be_retried() -> None:
+    capture = MidiCapture(
+        capture_id="retry",
+        timebase=Timebase.model_validate(
+            {"name": "milliseconds", "rate": {"numerator": 1000}}
+        ),
+    )
+    capture.accept(MidiEvent(tick=10, ordinal=0, data=[144, 60, 90]))
+    fresh = capture.model_copy(deep=True)
+    with pytest.raises(ValueError, match="cell end"):
+        capture.finish(10)
+    assert capture.finish(11) == fresh.finish(11)
+
+
+def test_instant_note_waits_for_a_complete_cell() -> None:
+    capture = MidiCapture(
+        capture_id="instant",
+        timebase=Timebase.model_validate(
+            {"name": "milliseconds", "rate": {"numerator": 1000}}
+        ),
+    )
+    capture.accept(MidiEvent(tick=10, ordinal=0, data=[144, 60, 90]))
+    capture.accept(MidiEvent(tick=10, ordinal=1, data=[128, 60, 0]))
+    assert capture.snapshot(10).notes == []
+    capture.compact_history(1, 0)
+    assert capture.advance(11)[0].cell_end_tick == 11
+    assert capture.advance(12) == []
+
+
+def test_handoff_excludes_controller_on_right_edge() -> None:
+    capture = MidiCapture(
+        capture_id="edge",
+        timebase=Timebase.model_validate(
+            {"name": "milliseconds", "rate": {"numerator": 1000}}
+        ),
+    )
+    for tick, ordinal, data in [
+        (0, 0, [144, 60, 90]),
+        (1, 0, [128, 60, 0]),
+        (2, 0, [176, 2, 70]),
+        (2, 1, [144, 62, 90]),
+    ]:
+        capture.accept(MidiEvent(tick=tick, ordinal=ordinal, data=data))
+    first, second = capture.finish(3).notes
+    assert first.following_events == []
+    assert second.entry_state["breath"].source_event == 2
+
+
 def test_legato_handoff_keeps_wire_encoding_and_inherited_breath() -> None:
     timebase = Timebase.model_validate(
         {"name": "milliseconds", "rate": {"numerator": 1000}}

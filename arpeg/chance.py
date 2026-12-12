@@ -64,6 +64,8 @@ def draw_below(
     seed: int, name: str, lane: str, revision: int, decision: int, bound: int
 ) -> int:
     """Draw uniformly below a positive bound using the documented v1 mixer."""
+    if bound <= 0:
+        raise ValueError("draw bound must be positive")
     bits = (bound - 1).bit_length()
     retry = 0
     while True:

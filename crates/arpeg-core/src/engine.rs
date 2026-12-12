@@ -7,6 +7,7 @@ use crate::{
     Bank, Beat, Selection,
     rhythm::{PatternStep, Rhythm, RhythmDecision, StepPatterns},
 };
+use std::num::NonZeroU64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Retrigger {
@@ -723,7 +724,10 @@ impl<P: Processor> Arpeggiator<P> {
                             "shuffle",
                             self.bank_revision,
                             self.shuffle_count,
-                            (self.shuffle_order.len() - self.shuffle_position + 1) as u64,
+                            NonZeroU64::new(
+                                (self.shuffle_order.len() - self.shuffle_position + 1) as u64,
+                            )
+                            .expect("insertion slot"),
                         ) as usize;
                         self.shuffle_count += 1;
                         self.shuffle_order
@@ -743,7 +747,7 @@ impl<P: Processor> Arpeggiator<P> {
                         "shuffle",
                         self.bank_revision,
                         self.shuffle_count,
-                        (index + 1) as u64,
+                        NonZeroU64::new((index + 1) as u64).expect("nonempty shuffle"),
                     ) as usize;
                     self.shuffle_count += 1;
                     self.shuffle_order.swap(index, chosen);
@@ -760,7 +764,8 @@ impl<P: Processor> Arpeggiator<P> {
                         "shuffle",
                         self.bank_revision,
                         self.shuffle_count,
-                        (self.shuffle_order.len() - 1) as u64,
+                        NonZeroU64::new((self.shuffle_order.len() - 1) as u64)
+                            .expect("alternative item"),
                     ) as usize;
                     self.shuffle_count += 1;
                     self.shuffle_order.swap(0, chosen);
@@ -851,7 +856,7 @@ impl<P: Processor> Arpeggiator<P> {
                     "walk",
                     self.bank_revision,
                     self.walk_count,
-                    walk.weights.iter().sum(),
+                    NonZeroU64::new(walk.weights.iter().sum()).expect("validated walk"),
                 );
                 for (offset, weight) in walk.moves.iter().zip(&walk.weights) {
                     if chosen < *weight {
@@ -990,7 +995,7 @@ fn weighted_note<V: Copy>(
         lane,
         revision,
         *count,
-        candidates.iter().map(|(_, w)| w).sum(),
+        NonZeroU64::new(candidates.iter().map(|(_, w)| w).sum()).expect("positive weight total"),
     );
     *count += 1;
     candidates

@@ -83,6 +83,9 @@ impl TransportClock {
 
     pub fn accept(&mut self, at_us: i64, data: &[u8]) -> Result<bool, &'static str> {
         let status = *data.first().ok_or("empty clock message")?;
+        if matches!(status, 0xfa | 0xfb | 0xfc | 0xf8) && data.len() != 1 {
+            return Err("invalid clock message");
+        }
         if status == 0xf2 && !matches!(data, [_, 0..=127, 0..=127]) {
             return Err("invalid MIDI song position");
         }
@@ -125,14 +128,17 @@ impl TransportClock {
                 Ok(false)
             }
             0xf8 if self.mode == ClockMode::External && self.running => {
-                if self.last_pulse_us.is_some_and(|last| at_us <= last) {
+                if self.last_pulse_us.is_some_and(|last| at_us < last) {
                     return Ok(false);
                 }
                 if self.waiting {
                     self.anchor_beat = self.beat;
                     self.waiting = false;
                 } else {
-                    self.interval_us = Some(at_us - self.last_pulse_us.expect("acquired clock"));
+                    let last = self.last_pulse_us.expect("acquired clock");
+                    if at_us > last {
+                        self.interval_us = Some(at_us - last);
+                    }
                     self.anchor_beat += Beat::new(1, 24);
                     self.beat = self.beat.max(self.anchor_beat);
                 }

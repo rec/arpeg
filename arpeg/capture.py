@@ -126,11 +126,13 @@ class MidiCapture(BaseModel):
             and end_tick < self.advanced_through
         ):
             raise ValueError("phrase end precedes source events")
+        if any(n.onset_tick >= end_tick for n in self.segments):
+            raise ValueError("cell end must follow onset")
         for segment in self.segments:
             if segment.gate_end_tick is None:
                 segment.gate_end_tick = end_tick
             if segment.cell_end_tick is None:
-                segment.cell_end_tick = end_tick
+                self._close_cell(segment, end_tick)
         phrase = CapturedPhrase(
             capture_id=self.capture_id,
             timebase=self.timebase,
@@ -162,17 +164,16 @@ class MidiCapture(BaseModel):
         reported = set(self.reported_notes)
         for index, segment in enumerate(self.segments):
             gate = segment.gate_end_tick
-            if gate is None or through_tick < gate + self.profile.tail_ticks:
+            if (
+                gate is None
+                or through_tick < gate + self.profile.tail_ticks
+                or through_tick <= segment.onset_tick
+            ):
                 continue
             if segment.cell_end_tick is None and index not in self.active:
-                segment.cell_end_tick = max(
-                    gate + self.profile.tail_ticks, segment.onset_tick + 1
+                self._close_cell(
+                    segment, max(gate + self.profile.tail_ticks, segment.onset_tick + 1)
                 )
-                segment.following_events = [
-                    i
-                    for i in segment.following_events
-                    if self.events[i].tick < segment.cell_end_tick
-                ]
             if segment.cell_end_tick is not None and segment.note_id not in reported:
                 ready.append(self._source_note(segment))
                 self.reported_notes.append(segment.note_id)
@@ -250,6 +251,12 @@ class MidiCapture(BaseModel):
             segment.entry_state = _remap_entry_state(segment.entry_state, indices)
         return sum(i < floor for i in kept)
 
+    def _close_cell(self, segment: _Segment, end: int) -> None:
+        segment.cell_end_tick = end
+        segment.following_events = [
+            i for i in segment.following_events if self.events[i].tick < end
+        ]
+
     def _onset(self, index: int, key: int, velocity: int, note_id: str) -> None:
         tick = self.events[index].tick
         if self.profile.overlap == "handoff":
@@ -258,7 +265,7 @@ class MidiCapture(BaseModel):
                 segment.gate_end_tick = tick
             self.active.clear()
             if self.segments and self.segments[-1].cell_end_tick is None:
-                self.segments[-1].cell_end_tick = tick
+                self._close_cell(self.segments[-1], tick)
         self.segments.append(
             _Segment(
                 note_id=note_id,

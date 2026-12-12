@@ -187,7 +187,14 @@ impl MidiPlayer {
     ) -> Result<Vec<Vec<u8>>, &'static str> {
         self.output_transaction(|player| {
             player.check_ready()?;
-            midly::live::LiveEvent::parse(data).map_err(|_| "invalid MIDI message")?;
+            // The public player takes one message. Native chunk decoding happens upstream.
+            match data {
+                [0x80..=0xbf | 0xe0..=0xef | 0xf2, 0..=127, 0..=127]
+                | [0xc0..=0xdf | 0xf1 | 0xf3, 0..=127]
+                | [0xf6 | 0xf8..=0xff] => {}
+                [0xf0, payload @ .., 0xf7] if payload.iter().all(|b| *b < 128) => {}
+                _ => return Err("invalid MIDI message"),
+            }
             let transport = matches!(data[0], 0xf8 | 0xfa | 0xfb | 0xfc | 0xf2);
             if transport {
                 if matches!(source, InputSource::Notes)

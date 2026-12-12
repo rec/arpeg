@@ -33,7 +33,6 @@ actions = [
   { at = 10000, data = [248], beat = "0", active = true, output = [] },
   { at = 10000, beat = "0", active = true, output = [[144, 60, 100]] },
   { at = 20000, data = [248], beat = "1/24", active = true, output = [] },
-  { at = 20000, data = [248], beat = "1/24", active = true, output = [] },
   { at = 25000, beat = "1/16", active = true, output = [] },
   { at = 35000, beat = "1/12", active = true, output = [] },
   { at = 40000, data = [248], beat = "1/12", active = true, output = [] },
@@ -51,6 +50,8 @@ actions = [
   { at = 160000, data = [242, 10, 0], beat = "5/2", active = false, output = [[128, 64, 0]] },
   { at = 160000, data = [248], beat = "5/2", active = true, output = [] },
   { at = 160000, beat = "5/2", active = true, output = [[144, 64, 90]] },
+  { at = 160000, data = [248], beat = "61/24", active = true, output = [] },
+  { at = 160000, data = [248], beat = "31/12", active = true, output = [] },
 ]
 
 [[cases]]

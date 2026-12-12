@@ -89,6 +89,9 @@ pub fn tuning_message(
     offset: f64,
     bend_range: Option<f64>,
 ) -> Result<Vec<u8>, &'static str> {
+    if data.is_empty() || data[0] == 0xe0 && !matches!(data.as_slice(), [_, 0..=127, 0..=127]) {
+        return Err("invalid MIDI expression message");
+    }
     let Some(range) = bend_range else {
         return Ok(data);
     };

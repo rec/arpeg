@@ -8,6 +8,18 @@ use arpeg_midi::{
 };
 
 #[test]
+fn clock_counts_each_pulse_even_in_one_packet() {
+    for group in [1, 5, 25] {
+        let mut clock = TransportClock::new(ClockMode::External, 120, 500_000).unwrap();
+        clock.accept(0, &[0xfa]).unwrap();
+        for i in 0..25 {
+            clock.accept(i / group * 1000, &[0xf8]).unwrap();
+        }
+        assert_eq!(clock.beat, Beat::from_integer(1));
+    }
+}
+
+#[test]
 fn external_clock_continues_and_stops_with_a_full_observation_history() {
     let mut clock = TransportClock::new(ClockMode::External, 120, 500_000).unwrap();
     clock.accept(0, &[0xfa]).unwrap();
@@ -37,9 +49,20 @@ fn rejects_incomplete_input_and_still_stops_after_oversized_catch_up() {
         500_000,
     )
     .unwrap();
-    for data in [&[][..], &[0xd0], &[0xe0, 0], &[0xf2, 0]] {
+    for data in [
+        &[][..],
+        &[0xd0],
+        &[0xe0, 0],
+        &[0xf2, 0],
+        &[0xd0, 64, 0],
+        &[0xe0, 0, 64, 0],
+        &[0xb0, 2, 64, 0],
+        &[0xf8, 0xfc],
+        &[0xf0, 1],
+    ] {
         assert!(player.accept(0, data, InputSource::Both).is_err());
     }
+    assert!(player.clock.observations.is_empty());
     assert!(player.clock.accept(0, &[0xf2, 0]).is_err());
     player
         .accept(0, &[144, 60, 100], InputSource::Both)

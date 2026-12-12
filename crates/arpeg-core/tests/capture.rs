@@ -417,3 +417,71 @@ fn monophonic_handoff_releases_the_old_note_before_new_state() {
         ]
     );
 }
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn instantaneous_notes_release_in_order_and_bad_references_return_errors() {
+    let (_, mut phrase) = fixture(
+        "wind-breath",
+        Profile {
+            channel: 2,
+            ..Profile::default()
+        },
+    );
+    let zero = Tick::from_integer(0);
+    let placements = [
+        Placement {
+            note_id: "c".into(),
+            onset: zero,
+            gate: None,
+        },
+        Placement {
+            note_id: "c".into(),
+            onset: zero,
+            gate: Some(zero),
+        },
+    ];
+    let render = |p: &_| gesture::render(p, &placements, &[0], Timing::Fit, OverlapPolicy::Handoff);
+    let data: Vec<_> = render(&phrase)
+        .unwrap()
+        .into_iter()
+        .map(|e| e.data)
+        .collect();
+    assert_eq!(
+        data,
+        [
+            vec![176, 2, 0],
+            vec![144, 60, 100],
+            vec![128, 60, 0],
+            vec![176, 2, 0],
+            vec![144, 60, 100],
+            vec![128, 60, 20]
+        ]
+    );
+    phrase.notes[0].onset_event = usize::MAX;
+    assert!(render(&phrase).is_err());
+    phrase.notes[0].onset_event = 1;
+    phrase.notes[0].expression_events.push(usize::MAX);
+    assert!(render(&phrase).is_err());
+}
+
+#[cfg_attr(target_arch = "wasm32", wasm_bindgen_test::wasm_bindgen_test)]
+#[cfg_attr(not(target_arch = "wasm32"), test)]
+fn snapshot_waits_for_the_whole_cell() {
+    let mut capture = MidiCapture::new("instant", timebase(), Profile::default()).unwrap();
+    for (ordinal, data) in [(0, vec![144, 60, 90]), (1, vec![128, 60, 0])] {
+        capture
+            .accept(
+                MidiEvent {
+                    tick: 10,
+                    ordinal,
+                    data,
+                },
+                None,
+            )
+            .unwrap();
+    }
+    assert!(capture.snapshot(10).unwrap().notes.is_empty());
+    assert_eq!(capture.advance(11).unwrap()[0].cell_end_tick, 11);
+    assert!(capture.advance(12).unwrap().is_empty());
+}

@@ -171,7 +171,14 @@ class MidiGestureRenderer(BaseModel, frozen=True):
                         add(placement.onset, 1, event.data, None)
             if note.onset_event is None:
                 raise ValueError("MIDI gesture requires a source note-on")
-            add(placement.onset, 2, self._midi(note.onset_event).data, note.onset_event)
+            # Serial order keeps each instant note with its entry and release.
+            instant = end == placement.onset
+            add(
+                placement.onset,
+                1 if instant else 2,
+                self._midi(note.onset_event).data,
+                note.onset_event,
+            )
             if self.expression_source == "recorded":
                 for index, at in control_events:
                     add(at, 3, self._midi(index).data, index)
@@ -183,7 +190,7 @@ class MidiGestureRenderer(BaseModel, frozen=True):
                 release = [0x80 | channel, note.key, 0]
             else:
                 release = self._midi(note.release_event).data
-            add(end, 0, release, None if clipped else note.release_event)
+            add(end, int(instant), release, None if clipped else note.release_event)
         events.sort(key=lambda e: e[:3])
         return [event for _, _, _, event in events]
 

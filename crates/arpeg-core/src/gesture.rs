@@ -101,15 +101,18 @@ pub fn render(
         } else {
             placement.onset + output_gate
         };
-        let control_times: Vec<_> = note
-            .expression_events
-            .iter()
-            .map(|index| {
-                placement.onset
-                    + Tick::from_integer(phrase.events[*index].tick - note.onset_tick) * scale
-            })
-            .filter(|at| *at < end)
-            .collect();
+        let mut controls = Vec::new();
+        for &index in &note.expression_events {
+            let source_tick = phrase
+                .events
+                .get(index)
+                .ok_or("missing expression event")?
+                .tick;
+            let at = placement.onset + Tick::from_integer(source_tick - note.onset_tick) * scale;
+            if at < end {
+                controls.push((index, at));
+            }
+        }
         let channel = *channels
             .iter()
             .find(|channel| {
@@ -123,9 +126,9 @@ pub fn render(
         reservations.push(Reservation {
             channel,
             gate_end: end,
-            last_control: control_times
+            last_control: controls
                 .iter()
-                .copied()
+                .map(|&(_, at)| at)
                 .max()
                 .unwrap_or(Tick::from_integer(-1)),
         });
@@ -141,25 +144,23 @@ pub fn render(
                 emitter.append(&mut events, placement.onset, 1, Some(index), None)?;
             }
         }
+        // Keep instantaneous entry, attack and release in serial order.
+        let instant = end == placement.onset;
         emitter.append(
             &mut events,
             placement.onset,
-            2,
+            if instant { 1 } else { 2 },
             Some(note.onset_event),
             None,
         )?;
-        for index in &note.expression_events {
-            let at = placement.onset
-                + Tick::from_integer(phrase.events[*index].tick - note.onset_tick) * scale;
-            if at < end {
-                emitter.append(&mut events, at, 3, Some(*index), None)?;
-            }
+        for (index, at) in controls {
+            emitter.append(&mut events, at, 3, Some(index), None)?;
         }
         let release = [0x80 | channel, note.key, 0];
         emitter.append(
             &mut events,
             end,
-            0,
+            u8::from(instant),
             if clipped { None } else { note.release_event },
             Some(&release),
         )?;
@@ -213,7 +214,12 @@ impl Emitter<'_> {
         fallback: Option<&[u8]>,
     ) -> Result<(), &'static str> {
         let data = if let Some(index) = source_event {
-            midi(&self.phrase.events[index])?
+            midi(
+                self.phrase
+                    .events
+                    .get(index)
+                    .ok_or("missing gesture event")?,
+            )?
         } else {
             fallback.ok_or("MIDI gesture requires source event")?
         };

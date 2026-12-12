@@ -65,6 +65,15 @@ class TransportClock(BaseModel):
 
     def accept(self, at_us: int, data: list[int]) -> bool:
         """Return whether Start or song position requests a playback relocation."""
+        if (
+            not data
+            or (
+                data[0] == 0xF2
+                and (len(data) != 3 or any(not 0 <= b <= 127 for b in data[1:]))
+            )
+            or (data[0] in (0xFA, 0xFB, 0xFC, 0xF8) and len(data) != 1)
+        ):
+            raise ValueError("invalid clock message")
         self.advance(at_us)
         if len(self.observations) < 1_000_000:
             self.observations.append(ClockObservation(at_us=at_us, data=data))
@@ -92,14 +101,15 @@ class TransportClock(BaseModel):
             self.interval_us = None
             self.waiting = True
         elif status == 0xF8 and self.mode == ClockMode.external and self.running:
-            if self.last_pulse_us is not None and at_us <= self.last_pulse_us:
+            if self.last_pulse_us is not None and at_us < self.last_pulse_us:
                 return False
             if self.waiting:
                 self.anchor_beat = self.beat
                 self.waiting = False
             else:
                 assert self.last_pulse_us is not None
-                self.interval_us = at_us - self.last_pulse_us
+                if at_us > self.last_pulse_us:
+                    self.interval_us = at_us - self.last_pulse_us
                 self.anchor_beat += Fraction(1, 24)
                 self.beat = max(self.beat, self.anchor_beat)
             self.last_pulse_us = at_us

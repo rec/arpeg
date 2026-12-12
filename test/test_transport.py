@@ -14,6 +14,24 @@ from arpeg.history import LiveHistoryArpeggiator
 from arpeg.midi import MidiPlayer, decode_message
 
 
+def test_invalid_clock_message_does_not_move_transport() -> None:
+    clock = TransportClock(anchor_us=0)
+    for data in ([], [0xF2, 1], [0xF2, 128, 0], [0xF8, 0xFC]):
+        with pytest.raises(ValueError):
+            clock.accept(500_000, data)
+    assert clock.beat == 0
+    assert not clock.observations
+
+
+@pytest.mark.parametrize("group", [1, 5, 25])
+def test_each_clock_pulse_counts_even_in_one_packet(group: int) -> None:
+    clock = TransportClock(mode=ClockMode.external)
+    clock.accept(0, [0xFA])
+    for i in range(25):
+        clock.accept(i // group * 1000, [0xF8])
+    assert clock.beat == 1
+
+
 def test_external_clock_continues_and_stops_with_a_full_observation_history() -> None:
     clock = TransportClock(mode=ClockMode.external)
     clock.accept(0, [0xFA])

@@ -252,12 +252,14 @@ impl MidiCapture {
             let Some(gate) = segment.gate_end_tick else {
                 continue;
             };
-            if through_tick < gate + self.profile.tail_ticks {
+            let Some(tail_end) = gate.checked_add(self.profile.tail_ticks) else {
+                continue;
+            };
+            if through_tick < tail_end || through_tick <= segment.onset_tick {
                 continue;
             }
             if segment.cell_end_tick.is_none() && !self.active.contains(&index) {
-                segment.cell_end_tick =
-                    Some((gate + self.profile.tail_ticks).max(segment.onset_tick + 1));
+                segment.cell_end_tick = Some(tail_end.max(segment.onset_tick + 1));
                 segment
                     .following_events
                     .retain(|i| Some(self.events[*i].tick) < segment.cell_end_tick);
@@ -389,6 +391,9 @@ impl MidiCapture {
         for segment in &mut self.segments {
             segment.gate_end_tick.get_or_insert(end_tick);
             segment.cell_end_tick.get_or_insert(end_tick);
+            segment
+                .following_events
+                .retain(|i| self.events[*i].tick < end_tick);
         }
         let notes = self
             .segments
@@ -432,6 +437,8 @@ impl MidiCapture {
             self.active.clear();
             if let Some(last) = self.segments.last_mut() {
                 last.cell_end_tick.get_or_insert(tick);
+                last.following_events
+                    .retain(|i| self.events[*i].tick < tick);
             }
         }
         self.segments.push(Segment {
