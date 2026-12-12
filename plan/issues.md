@@ -1,142 +1,299 @@
-# Open issues
+# arpeg code review
 
-Static review of `6ac955b`. The examples below are proposed regression cases.
-No device or runtime tests were run. Rust paths are relative to `crates/`.
+Reviewed main at `6ac955b` on 2026-12-12. These are open findings from source,
+dependency, test and documentation review. The examples below are proposed
+device-free regression cases. No runtime, hardware or sanitizer checks were run.
+Paths under `core/` and `midi/` below refer to `crates/arpeg-core/src/` and
+`crates/arpeg-midi/src/`.
 
-## Fix first
+## P1 · Incorrect output, crashes and resource exhaustion
 
-1. **Optimized Python can leave a note sounding.** In `arpeg/output.py:54–55,78,95`,
-   both assignments to `channel` are inside assertions. Under `python -O` the
-   first Note On reaches the writer, then tracking raises `UnboundLocalError`.
-   Cleanup cannot recover that key. Assign outside the assertions and verify
-   one attack and one cleanup release with a collecting writer under optimization.
+### 1. Release ordering and ownership can leave notes sounding
 
-2. **The Rust player can silently discard MIDI and retain arbitrary payloads.**
-   `arpeg-midi/src/player.rs:190–224` discards the parsed midly event and uses
-   the original slice. A real-time status such as `F8` passes parsing even with
-   trailing bytes. A following Stop is lost and `arpeg-core/src/clock.rs:90–95`
-   copies the whole slice into each of up to a million observations. This affects
-   direct and WASM callers. Require exactly one complete message before changing
-   state. Check that `[F8, FC]` is rejected and leaves the clock unchanged.
-   Native streams already use middy's decoder to split messages.
+**Optimized Python.** In `arpeg/output.py:78,95` both assignments to channel
+are inside assertions. Under `python -O` the first On reaches the writer,
+then tracking raises UnboundLocalError. Cleanup has no record of that key.
+Move both assignments out of assertions and check On followed by cleanup
+with a collecting writer under optimization.
 
-3. **Python treats playback failure as bad console input.** The handlers at
-   `arpeg/midi.py:264–307` catch `ValueError` around player operations. A valid
-   tempo change can fail during catch-up, or a control can fail during pitch
-   realization. The output transaction at line 636 restores bookkeeping only.
-   Continuing can lose due events after the engine has moved on. Separate
-   command rejection from playback failure and enter cleanup on the latter.
-   Mirror the invalid-tempo and delayed-valid-tempo cases in
-   `arpeg-midi/src/live.rs:526`.
+**Captured notes with zero gate.**
 
-4. **A failed browser rebuild can dispose the same player twice.**
-   `web/app.mjs:67–78,94–103` disposes the old player before evaluating the
-   replacement. If construction throws, `report` still sees the freed player
-   and calls `free` again, risking a second exception during recovery.
-   Clear the old reference before replacement and release any new player if
-   its initial dispatch fails (`web/performance.mjs:7–14`). Exercise a failed
-   rebuild followed by Start and count frees per instance.
+`arpeg/gesture.py:149–187` and `core/gesture.rs:133–167` sort releases in
+phase 0 and attacks in phase 2. A zero gate puts both at the same time.
+History and phrase playback therefore send Off, then On, and record a sounding
+note. It can last until another attack or Stop. Clipping a gesture to a
+simultaneous successor creates the same problem.
 
-## Timing and liveness
+Order each instantaneous note's entry controls, On and Off together. Keep
+the previous owner's Off before any replacement On. Check a single captured
+note with gate 0 followed by a rest, a zero gate multiplier, and two same-key
+placements at one time. Assert wire order and no outstanding ownership.
 
-5. **Batched clock pulses lose beats.** The native loops give every message
-   in a packet the same arrival time (`arpeg/midi.py:212–239`,
-   `arpeg-midi/src/live.rs:190–213`). Both clocks ignore pulses at or before
-   the last timestamp (`arpeg/clock.py:95–106`, `arpeg-core/src/clock.rs:127–141`).
-   Compare Start followed by 25 pulses individually and in groups. Count
-   distinct pulses separately from estimating a positive time interval.
+### 2. A malformed expression message can panic Rust and trap WASM
 
-6. **Console commands can overtake MIDI.** Both loops snapshot the MIDI count,
-   drain that batch, then poll a still-live command queue using the earlier
-   timestamp. A note admitted during the drain followed by Commit can miss
-   the take. Quit can finish a decoder while its continuation is already queued.
-   Snapshot both queue lengths at one cutoff under their shared lock. Test
-   arrivals either side of the cutoff with a paused consumer.
+`midi/player.rs:182–248,750–756` uses midly to parse a message but then
+classifies the original bytes by status. midly accepts a sufficient prefix.
+With an active internal clock, pass `[0xD0, 64, 0]` to `MidiPlayer.accept`.
+The pressure branch runs, but `midi/expression.rs::lane` requires exactly
+two bytes. The subsequent `expect` panics. The WASM binding accepts raw arrays.
 
-7. **The stdin reader can outlive playback.** `arpeg/midi.py:143,1062` starts
-   a daemon before connections succeed. A failed open or interrupted session
-   can leave it blocked, consuming the next session's input. Rust's detached
-   reader holds the stdin lock (`arpeg-midi/src/live.rs:168–170`) until input
-   or process exit. Start after setup and give the reader a defined lifetime.
-   Check shutdown with an open, idle input stream. Joining a blocked read
-   without a way to interrupt it would hang.
+Require a single complete message before changing clock, expression or
+playback state. External clock input `[0xF8, 0xFC]` silently loses Stop and
+stores the entire slice in the observation log, up to a million times.
+Test extra bytes on pressure, bend, CC2 and transport, then
+send a valid message to the same player. Keep chunk decoding in middy.
 
-8. **Queue callbacks can deadlock on re-entry.** `arpeg/inbox.py:40–60` and
-   `arpeg-midi/src/input.rs:70–106` invoke supplied factories and clocks under
-   the shared failure lock. A factory that puts into a sibling queue tries to
-   acquire the same lock again. Current host callbacks are simple. Restrict
-   these hooks to internal timestamp and packet operations, preserving atomic
-   admission and capacity checks.
+### 3. One hit bypasses the pending attack limit
 
-## Input boundaries and reproducibility
+`arpeg/engine.py:489,705–718` and `core/engine.rs:588–594,896–907` limit
+strums to 4,096 pending attacks but materialize every ordinary repeat.
+`midi/lib.rs:1159–1170` and uFor's HitStep accept large positive counts.
+One held note and a hit with 100 million repeats can exhaust memory before
+the host gets a chance to drain anything. The catch-up guard counts steps.
 
-9. **Invalid draw bounds can hang.** `arpeg/chance.py:63` retries forever for
-   zero or negative bounds. `arpeg-core/src/chance.rs:133` underflows on zero
-   and can loop forever in release builds. Reject invalid bounds before the
-   mixer or make zero unrepresentable. Keep the seeded sequence unchanged.
+Apply the same admission rule to both paths before selection or allocation.
+Check 4,096 and 4,097 repeats with and without a strum. Draining by
+`pop(0)` or `remove(0)` also shifts every remaining attack. Consume ordered
+groups with a cursor or deque while preserving simultaneous attack order.
 
-10. **Public Rust helpers panic on malformed input.**
-    `arpeg-core/src/ports.rs:28–57` allows a zero scale period or empty
-    intervals, then divides by zero or unwraps a missing interval.
-    `arpeg-midi/src/expression.rs:87–99` indexes empty or truncated bend data
-    when tuning is enabled. Enforce scale invariants at construction and
-    match complete message shapes before indexing. These are safe Rust
-    panics. No raw pointer lifetime defect was identified in project Rust.
+### 4. Accepted rational values can break forward progress
 
-11. **Exact time arithmetic can overflow before limits apply.**
-    `arpeg-core/src/clock.rs:65–67` multiplies elapsed microseconds by BPM
-    in `i64` before reduction. At 1000 BPM, advancing from zero to
-    `10_000_000_000_000_000` microseconds overflows before catch-up checks.
-    `arpeg-midi/src/file.rs:253–264` also doubles a remainder for rounding.
-    Use checked or wider intermediates and test debug and release agreement.
+`midi/lib.rs::parse_ratio` accepts full signed 64-bit components. In
+`core/rhythm.rs::grid_duration`, a straight grid doubles the step before
+multiplying by one half. A step of `4611686018427387904 beat` overflows
+that intermediate even though the final duration fits. A checked build can
+panic. Wrapping can move the deadline backwards inside the scheduler loop.
+The pre-loop step count cannot enforce progress there.
 
-12. **Equivalent density samples can produce different seeded rhythms.**
-    For a floating third, `arpeg/envelfo.py:90–100` uses the decimal fraction
-    while `arpeg-envelfo/src/lib.rs:154–160` can recover 1/3. The denominator
-    determines the random draw bound (`arpeg/history.py:296–310`,
-    `arpeg-core/src/chance.rs:115–130`). Decide whether parity includes float
-    inputs and demonstrate the result with a shared non-dyadic trace.
-    The loops at `test/test_envelfo.py:204` and
-    `arpeg-envelfo/tests/composition.rs:371` also pass for no controls.
-    Check both expected port names and values.
+Use checked arithmetic for duration, position and deadline calculations.
+Return an error on an unrepresentable result or a non-increasing deadline.
+Check both build modes, extreme groove totals, and multiplication by gate
+patterns. Also check elapsed microseconds times BPM in `core/clock.rs:65–67`
+and remainder doubling in `midi/file.rs::round_tick`. Keep exact values
+where representable.
 
-## Simplify costly or confusing code
+### 5. Capture limits do not bound retained memory
 
-- **Live banks.** `arpeg/history.py:273–316` and `arpeg-core/src/history.rs:326–356`
-  publish the bank, then selection publishes it again. Both `bank` modules
-  search the phrase for every sort key, making a single large take quadratic
-  per step. Publish once and derive keys while traversing the source notes.
-  Compare unchanged takes, overdub and undo with identical output.
-- **File rendering.** `arpeg/held.py:102–140` and `arpeg-core/src/lib.rs:196–232`
-  repeatedly scan all notes and rebuild banks at gate boundaries. Sweep
-  ordered boundaries once and reuse empty-bank times. Index source IDs once
-  for `arpeg-midi/src/file.rs:166–170` instead of searching per occurrence.
-- **Profile parsing.** `arpeg-midi/src/lib.rs:84–1079` puts nearly a thousand
-  lines in `parse_profile`. Extract selection parsing alongside the existing
-  rhythm parser. Reuse the same rational parsing rules for groove and gate.
-- **Control validation and names.** `arpeg/ports.py:24–38` repeats the density
-  seed rule in `arpeg/timing_ports.py:22–37`. Delegate shared ports to the
-  base class. In both bridges, `ExpressionObservation.controls` means only
-  expression controls. Call it “expression controls” in examples alongside
-  `step_controls` to make delivery order clear without an API rename.
+- `arpeg/bank.py::accept`, `core/bank.rs::accept` and both history engines
+  count events. Large SysEx packets can leave the queue and accumulate in
+  the ledger. A phrase containing 10,000 messages of 64 KiB already holds
+  625 MiB of raw data before Python list storage or snapshots.
+- `arpeg/capture.py::_expression_or_context` and `core/capture.rs:470–476`
+  append one index per active note for every expression event in independent
+  mode. A thousand active notes and 100,000 samples create 100 million
+  references. Held notes survive history compaction.
 
-## User documentation
+Account for retained payload and references before admission. Preserve the
+chosen automatic history eviction policy and fail explicitly if required
+data cannot fit. Exercise small budgets with long holds, controller bursts,
+overdub, undo and Clear. Clarify the queue-only scope of README lines 773–775.
 
-- `README.md:705` promises dense-capture regression details absent from
-  `doc/performance.md`. Link directly to the checks that remain. Condense
-  the long port reference around lines 933–1113 to a setup example, timing
-  rules and a link to the API reference.
-- `crates/arpeg-wasm/README.md:166` says CI runs only on releases.
-  `.github/workflows/test.yml:4–5,86` also allows manual runs. Distinguish
-  testing a candidate from attaching published downloads.
+### 6. Additive latch grows during normal balanced input
 
-## Native qualification checklist
+`arpeg/engine.py::press` and `core/engine.rs:241–344` append every press in
+add mode. Release removes only the physical input. Repeated taps of one
+key produce an ever larger bank that gets expanded and sorted on each step,
+even with empty host queues. Missing releases also grow the physical input list.
 
-On macOS, Linux and Windows, check startup and worker exit, Ctrl-C and Stop,
-stalled sends and closes, disconnects of each endpoint, and note cleanup after
-interrupted input. Record timing at clock boundaries, changed port indices,
-diagnostics and residual notes at the destination. See
-[host limits and hardware checks](../doc/performance.md#remaining-limitations-and-hardware-checks).
+Bound bank admission before mutation and report exhaustion. Preserve distinct
+intentional duplicates. Check balanced taps, repeated On without Off, octave
+expansion and recovery via Clear or Stop with a small test limit.
+
+## P2 · Data integrity, liveness and performance
+
+### 7. A failed Python capture finish can poison a retry
+
+`arpeg/capture.py:117–143` writes end ticks before constructing validated
+uFor notes. Press at tick 10 and call `finish(10)`. uFor rejects an empty
+cell. Retrying at 11 keeps the invalid end of 10. Validate proposed bounds
+before mutation, as in `core/capture.rs::check_end`, and compare the retry
+with a fresh successful capture. Also test a following controller and the
+next handoff onset at the same tick. The old cell excludes its right edge,
+but `_onset` leaves that controller in its following events.
+
+### 8. History can publish a cell beyond its snapshot
+
+With default tail 0, accept On and Off at tick 10 in ordinal order and call
+`snapshot(10)`. Both capture implementations mark the note complete while
+forcing cell end to at least 11. Python's CapturedPhrase rejects this and
+Rust can expose a note past the phrase end. In `arpeg/capture.py:159–196`
+and `core/capture.rs:250–295`, defer publication until the full cell fits.
+Check that tick 11 publishes exactly once, including across compaction.
+
+### 9. Python can continue after a playback error as if a command was invalid
+
+`arpeg/midi.py:248–309` catches ValueError around both parsing and execution.
+For example, a tempo change can advance through a due out-of-range pitch
+with the error policy. The same catch handles an invalid BPM.
+`_output_transaction` restores output bookkeeping only. Clock, pending
+releases and selection may already have changed.
+
+Separate rejected commands from failed playback as Rust's CommandError does.
+Check that invalid input leaves playback running and a failure after processing
+a due release ends the session and cleans up the last successfully sent notes.
+
+### 10. Queue ordering and shutdown can lose input or delivery state
+
+- Both host loops snapshot MIDI count, drain that batch, then take commands
+  from a still-live queue at the earlier timestamp. A note admitted during
+  the drain followed by Commit can miss the take. Quit can finish a decoder
+  before a queued continuation. Sample both counts under the shared lock.
+  Test both sides of the cutoff with a paused consumer.
+- `arpeg/inbox.py:40–60` and `midi/input.rs:70–106` invoke caller-supplied
+  factories and clocks under the shared lock. Re-entry into a sibling queue
+  can deadlock. Current hosts only timestamp and assemble packets. Narrow
+  the hooks to those operations while keeping admission atomic.
+
+- `arpeg/output.py::send` writes before recording ownership. Ctrl-C between
+  the two is caught by `arpeg/midi.py::Play.run`. Cleanup skips an unrecorded
+  attack even when the write succeeded. Request shutdown at a safe boundary
+  and test with a fake writer that signals interruption after accepting On.
+  Distinguish a known success from an uncertain driver failure.
+- `midi/live.rs:156–170` installs a process-wide Ctrl-C handler per play
+  call and detaches a blocking stdin reader. A second call in one process
+  can fail handler registration. Python starts its daemon reader even before
+  connecting. On failure it can keep consuming later input. Make console and
+  signal ownership explicit at the CLI boundary. Check two sessions and
+  startup failure with controlled input streams.
+- Rust checks Stop at the outer poll only. A full input batch can trigger many
+  synchronous sends after Ctrl-C. A worker deadline applies to one request.
+  Check cancellation between packets and output writes using a slow fake sink,
+  with releases still attempted for all accepted attacks.
+
+### 11. Public Rust inputs can panic on invalid indices and empty values
+
+`core/capture.rs:60–87` exposes editable ledger references.
+`core/gesture.rs::render` and `Emitter::append` index directly into events.
+A stale onset, entry or expression index panics despite the Result API.
+Use checked lookup and return an error. Also check `TransportClock.accept`
+in `arpeg/clock.py`, which advances and records before indexing an empty or
+short song-position message. Match Rust's rejection before mutation.
+In `core/ports.rs::map_pitch` a zero period or empty interval list can panic.
+`midi/expression.rs::tuning_message` assumes a nonempty message and complete
+bend. Validate these public entry points independently of the preset parser.
+
+### 12. File playback disagrees with live chord replacement
+
+`arpeg/held.py::_bank_at` and `core/lib.rs::bank_at` replace the latch per
+distinct onset time. Live replace starts a new chord when physical input
+was empty. Hold C, add E a fraction of a beat later, then release both.
+Offline playback keeps only E while live keeps both. Decide which grouping
+the file format promises and add a shared trace. In `midi/file.rs`, also
+check played order for 12 simultaneous notes. Sorting generated string IDs
+puts `n10` before `n2`, losing original track order.
+
+### 13. Offline rendering repeatedly rebuilds the entire bank
+
+`arpeg/held.py::render_held` and `core/lib.rs::render_held` scan all inputs
+per opportunity and again at intervening boundaries. Latched mode repeatedly
+sorts the elapsed prefix. Python iterates even an empty phrase over an
+arbitrarily large horizon. Rust limits steps but still scans for each
+source in `midi/file.rs`. Sweep ordered onset/release boundaries once,
+index source IDs and stop when no further output is possible. Compare empty,
+sparse and dense tracks against existing exact traces and bound Python work.
+
+### 14. Captured pitch selection is quadratic per step
+
+`arpeg/bank.py::ordered_notes` and `core/bank.rs::ordered_notes` search a
+phrase from the start for every published reference. Both history engines
+also publish once before deciding and again inside select_step. Resolve
+keys while publishing, reuse that publication and rebuild ordering only
+when its inputs change. Check long takes, replacement, undo and selection
+offsets. Measure poll time separately from MIDI delivery.
+
+### 15. Browser rebuild changes played order and velocity
+
+`web/music.mjs::HeldKeys.notes` sorts by pitch. `web/app.mjs::rebuild`
+replays that list at the current velocity. Hold G then C at different
+velocities and change step in As played mode. The rebuilt player receives
+C then G at one velocity. Keep the original attack order and velocity per
+held note, including shared pointer and keyboard ownership. Sort only for
+display.
+
+### 16. Browser recovery can fail a second time
+
+`web/text.mjs::perform` calls stop on an error. After a long stall,
+`TokenPlayer.advance` can reject more than 4,096 due steps. Its stop calls
+the same catch-up path. The finally block frees the player but the second
+throw bypasses UI reset and hides the original error. Ensure UI restoration
+even when stop fails. Test a stalled timer, then a successful restart.
+
+The instrument has a separate recovery risk. `web/app.mjs::rebuild` disposes
+the old player before constructing its replacement. If construction throws,
+report can call free on the disposed player again. Detach the old reference
+first and check one disposal per player even if initial dispatch fails.
+
+### 17. Batched external clock pulses lose beats
+
+`arpeg/midi.py:212–239` and `midi/live.rs:190–213` assign the same time to
+all messages from one packet. Both clocks discard pulses at the previous
+timestamp. Compare Start plus 25 pulses individually and grouped. Count
+distinct pulses separately from measuring a positive interpolation interval.
+
+### 18. Random draws can hang or diverge
+
+`arpeg/chance.py::draw_below` never accepts a draw with bound zero or less.
+`core/chance.rs::draw_below` underflows on zero and can loop in release
+builds. Reject invalid bounds before entering the mixer. Validated presets
+normally avoid this public helper edge case.
+
+For density near one third, `arpeg/envelfo.py::observe` uses the decimal
+fraction while `crates/arpeg-envelfo/src/lib.rs` can recover 1/3. Different
+denominators change the seeded draw bound. Check a shared non-binary sample
+and specify whether cross-language hit parity is promised before changing
+the conversion or existing sequences.
+
+## P3 · Maintainability, naming and user guidance
+
+19. **Separate responsibilities at existing boundaries.** `arpeg/midi.py`
+    mixes native connections, console handling and the reusable player.
+    Separate the CLI as Rust does. `midi/lib.rs` contains a roughly 1,000-line
+    parse_profile. Extract selection and bank parsing alongside existing
+    rhythm parsing. Parse lane body tables directly instead of cloning,
+    serializing and reparsing the entire score per lane.
+20. **Remove repeated validation and scheduling work.** Both Python port
+    classes implement the fractional density seed check. Share that rule
+    without widening token controls. In each engine isolate selector-specific
+    state from attack scheduling. Reuse shared fixtures across languages.
+    uFor already validates Python control ranges and middy handles stream
+    decoding. Neither replaces arpeg's musical selection rules.
+21. **Clarify names and units.** `Performance` and `performance` in
+    `web/performance.mjs` and `web/app.mjs` shadow browser timing names.
+    Use a playback-specific name. `core/gesture.rs::Tick` represents both
+    source ticks and fitted beats. Indicate the timebase at conversion sites.
+    Label ExpressionObservation.controls as expression controls alongside
+    step_controls in both bridge examples. Avoid changing wire names.
+22. **Make the sample usable.** `doc/index.md` points to
+    `doc/sample-config.toml`, whose top-level bank, rhythm and gate fail
+    the MIDI preset header check. Label it as engine settings with a loading
+    example or direct players to `conformance/up.toml`. Verify examples
+    against the loader they advertise.
+23. **Shorten the route to first sound.** README buries native startup below
+    hundreds of lines of preset details. Put installation, one playable
+    example, Stop and recovery first. Link to the preset guide and API for
+    field lists. Remove test-fixture commentary from the browser controls
+    guide. README line 705 promises dense-capture regressions missing from
+    `doc/performance.md`. Link to the actual checks and target the hardware
+    section below from the native checklist link. Correct the release-only
+    claim in `crates/arpeg-wasm/README.md:166`. Manual dispatch also tests
+    and packages candidates without publishing them.
+24. **Make checksum files portable.** `tools/package_native.py` uses default
+    text newlines. Windows can emit CRLF, leaving a carriage return in the
+    filename for some Unix checksum readers. Write LF explicitly and check
+    a Windows-produced sidecar with a Unix verifier.
+
+## Hardware qualification still open
+
+On macOS, Linux and Windows check worker startup and exit, Ctrl-C during
+delivery, stalled sends and close, clock loss and reacquisition, dense input,
+and unplug/replug of separate controller, clock and synth. Record residual
+notes, port identity changes, diagnostics and timing. See
+[host checks](../doc/performance.md#remaining-limitations-and-hardware-checks).
+
+No direct unsafe Rust operations, dangling pointer or native use-after-free
+were identified in arpeg's own source. Checked-index panics, resource
+growth and shutdown races above remain actionable. This review does not
+establish native driver or dependency memory safety.
 
 ## Additional work beyond the prompt
 
