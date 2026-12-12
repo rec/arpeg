@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { initSync, MidiPlayer } from '../../../dist/wasm/arpeg_wasm.js';
+import { initSync, MidiPlayer } from '../../../dist/web/wasm/arpeg_wasm.js';
 
 test('generated web bindings load and exchange MIDI messages', () => {
     initSync({
-        module: readFileSync(new URL('../../../dist/wasm/arpeg_wasm_bg.wasm', import.meta.url)),
+        module: readFileSync(new URL('../../../dist/web/wasm/arpeg_wasm_bg.wasm', import.meta.url)),
     });
     const profile = readFileSync(new URL('../../../conformance/up.toml', import.meta.url), 'utf8');
     const player = new MidiPlayer(profile, 'internal', 120, 500_000n);

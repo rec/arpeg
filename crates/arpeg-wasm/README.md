@@ -18,11 +18,11 @@ From the repository root:
 ```sh
 cargo install wasm-bindgen-cli --version 0.2.129 --locked
 cargo build -p arpeg-wasm --no-default-features --target wasm32-unknown-unknown --release --locked
-wasm-bindgen --target web --out-dir dist/wasm target/wasm32-unknown-unknown/release/arpeg_wasm.wasm
+wasm-bindgen --target web --out-dir dist/web/wasm target/wasm32-unknown-unknown/release/arpeg_wasm.wasm
 ```
 
 The binding generator must match the crate's pinned `wasm-bindgen` version.
-`dist/wasm/` contains the WebAssembly module, JavaScript loader, and TypeScript
+`dist/web/wasm/` contains the WebAssembly module, JavaScript loader, and TypeScript
 declarations. The native MIDI drivers are disabled for this build. For native
 builds, the existing `device-host` feature remains enabled by default.
 
@@ -161,7 +161,7 @@ tests, including seeded selections, expression, and transport. Browser binding
 tests additionally check JavaScript MIDI byte arrays and input errors. Fixture
 data is embedded, so the tests need no browser filesystem.
 The Node test additionally loads the generated release module through its web
-loader and calls the exported JavaScript API. Build `dist/wasm/` first.
+loader and calls the exported JavaScript API. Build `dist/web/wasm/` first.
 
 Run **Release builds and tests** manually to test and package a candidate.
 Only publishing a release or prerelease attaches downloads to it.

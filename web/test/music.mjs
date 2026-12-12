@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import test from 'node:test';
-import { initSync, MidiPlayer } from '../../dist/wasm/arpeg_wasm.js';
+import { initSync, MidiPlayer } from '../../dist/web/wasm/arpeg_wasm.js';
 import { audioTime, HeldKeys, orders, profileFor } from '../music.mjs';
 import { Playback } from '../performance.mjs';
 import { envelopeLevel } from '../synth.mjs';
 
-initSync({ module: readFileSync(new URL('../../dist/wasm/arpeg_wasm_bg.wasm', import.meta.url)) });
+initSync({ module: readFileSync(new URL('../../dist/web/wasm/arpeg_wasm_bg.wasm', import.meta.url)) });
 
 const config = { order: 'ascending', latch: false, step: '1/4', gate: 80, transpose: 0 };
 

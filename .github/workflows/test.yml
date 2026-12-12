@@ -126,7 +126,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: arpeg-webassembly
-          path: dist/wasm/
+          path: dist/web/wasm/
           if-no-files-found: error
       - name: Upload playable browser instrument
         uses: actions/upload-artifact@v7
