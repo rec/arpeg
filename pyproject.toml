@@ -44,6 +44,7 @@ dev = [
     "envelfo>=0.2.0",
     "reccy>=0.3.0",
     "pytest-regressions>=2.11.0",
+    "pytest-xdist>=3.8.0",
 ]
 
 [tool.pytest.ini_options]
