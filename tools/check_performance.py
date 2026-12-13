@@ -203,4 +203,4 @@ def check_phrase(root: Path, notes: int) -> None:
 
 
 if __name__ == "__main__":
-    tyro.cli(CheckPerformance).run()
+    tyro.cli(CheckPerformance, prog="check_performance.py").run()

@@ -332,7 +332,8 @@ def apply_command(player: MidiPlayer, at: int, command: str) -> list[Message]:
 def main() -> None:
     command = tyro.cli(
         Annotated[ListPorts, tyro.conf.subcommand(name="list-ports")]
-        | Annotated[Play, tyro.conf.subcommand(name="play")]
+        | Annotated[Play, tyro.conf.subcommand(name="play")],
+        prog="arpeg-python",
     )
     try:
         if isinstance(command, Play):

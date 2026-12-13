@@ -36,4 +36,4 @@ class PackageNative(BaseModel, frozen=True):
 
 
 if __name__ == "__main__":
-    tyro.cli(PackageNative).run()
+    tyro.cli(PackageNative, prog="package_native.py").run()
