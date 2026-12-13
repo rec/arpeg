@@ -460,6 +460,7 @@ fn definition(retained: bool) -> Patch {
             duration: Some(Time::new(1, 4).unwrap()),
             to: 1.0,
             curve: 0.0,
+            progress_table: None,
             approach: None,
         }],
     )

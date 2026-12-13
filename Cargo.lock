@@ -179,7 +179,7 @@ dependencies = [
 [[package]]
 name = "engelfo"
 version = "0.1.0"
-source = "git+https://github.com/rec/envelfo?rev=2ce2778e5ae4602ce5e3a36fa0857c19b35373fc#2ce2778e5ae4602ce5e3a36fa0857c19b35373fc"
+source = "git+https://github.com/rec/envelfo?tag=v0.2.0#560a6d4d0ee8aa4ac5904a9c75a9b4516374271f"
 dependencies = [
  "num-rational",
  "sha2",
