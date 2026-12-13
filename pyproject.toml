@@ -46,6 +46,9 @@ dev = [
     "pytest-regressions>=2.11.0",
 ]
 
+[tool.pytest.ini_options]
+testpaths = ["test"]
+
 [tool.uv.sources]
 ufor = { git = "https://github.com/rec/ufor", branch = "main" }
 envelfo = { git = "https://github.com/rec/envelfo", branch = "main" }

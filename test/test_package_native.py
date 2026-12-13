@@ -1,11 +1,18 @@
 from hashlib import sha256
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
 
 from arpeg.profile import parse_profile
-from tools.package_native import PackageNative
+
+spec = spec_from_file_location(
+    "package_native", Path(__file__).resolve().parents[1] / "tools/package_native.py"
+)
+assert spec is not None and spec.loader is not None
+package_native = module_from_spec(spec)
+spec.loader.exec_module(package_native)
 
 
 @pytest.mark.parametrize("binary_name", ["arpeg", "arpeg.exe"])
@@ -16,7 +23,7 @@ def test_native_bundle_keeps_executable_profiles_and_matching_checksum(
     binary.write_bytes(b"standalone executable")
     binary.chmod(0o755)
     output = tmp_path / "download"
-    PackageNative(
+    package_native.PackageNative(
         version="v0.2.0", target="test-target", binary=binary, output=output
     ).run()
     archive = output / "arpeg-v0.2.0-test-target.zip"
