@@ -11,7 +11,7 @@ crate-type = ["cdylib", "rlib"]
 arpeg-core = { path = "../arpeg-core" }
 arpeg-midi = { path = "../arpeg-midi", default-features = false }
 js-sys = "0.3.106"
-wasm-bindgen = "=0.2.129"
+wasm-bindgen = "=0.2.130"
 
 [target.'cfg(target_arch = "wasm32")'.dev-dependencies]
 wasm-bindgen-test = "0.3.79"

@@ -16,15 +16,15 @@ classifiers = [
 dependencies = [
     "pydantic>=2.13.5",
     "tyro>=1.0.16",
-    "ufor>=0.2.0",
+    "ufor>=0.4.0",
 ]
 
 [project.optional-dependencies]
 envelfo = [
-    "envelfo",
+    "envelfo>=0.2.0",
 ]
 midi = [
-    "middy>=0.3.1",
+    "middy>=0.4.0",
 ]
 
 [project.scripts]
@@ -36,13 +36,13 @@ build-backend = "hatchling.build"
 
 [dependency-groups]
 dev = [
-    "middy>=0.3.1",
+    "middy>=0.4.0",
     "pytest>=9.2.0",
     "pyupgrade>=3.21.2",
     "ruff>=0.17.6",
     "ty>=1.0.0",
-    "envelfo",
-    "reccy>=0.2.2",
+    "envelfo>=0.2.0",
+    "reccy>=0.3.0",
     "pytest-regressions>=2.11.0",
 ]
 
@@ -50,7 +50,7 @@ dev = [
 testpaths = ["test"]
 
 [tool.uv.sources]
-ufor = { git = "https://github.com/rec/ufor", branch = "main" }
-envelfo = { git = "https://github.com/rec/envelfo", branch = "main" }
-middy = { git = "https://github.com/rec/middy", branch = "main" }
-reccy = { git = "https://github.com/rec/reccy.git", branch = "main" }
+ufor = { git = "https://github.com/rec/ufor",  tag = "v0.4.0"}
+envelfo = { git = "https://github.com/rec/envelfo",  tag = "v0.2.0"}
+middy = { git = "https://github.com/rec/middy",  tag = "v0.4.0"}
+reccy = { git = "https://github.com/rec/reccy.git",  tag = "v0.3.0"}
